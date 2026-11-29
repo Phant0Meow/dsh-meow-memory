@@ -137,10 +137,14 @@ const ZH_HIT_STOPWORDS = new Set<string>([
 ])
 
 /** #122 命中链路专用过滤器：长度 <2（#103）∪ 1-2 位纯数字（参数/数量词，不是话题；
- *  ≥3 位是端口/版本/型号等标识符，保留）∪ 中文功能词 ∪ 配置扩展。 */
+ *  ≥3 位是端口/版本/型号等标识符，保留）∪ 中文功能词 ∪ 配置扩展。
+ *  #126：配置词按「词」写、内部展开成 bigram 集合（「看起来」→ 看起+起来）——用户
+ *  不必知道分词是相邻 bigram；英文/数字词 tokenize 后原样入集，行为不变。 */
 function makeHitKeep(stopwords: ReadonlySet<string>): (ts: string[]) => string[] {
+  const expanded = new Set<string>(stopwords)
+  for (const w of stopwords) for (const t of tokenize(w)) expanded.add(t)
   return (ts: string[]): string[] =>
-    ts.filter((t) => t.length >= 2 && !/^\d{1,2}$/.test(t) && !ZH_HIT_STOPWORDS.has(t) && !stopwords.has(t))
+    ts.filter((t) => t.length >= 2 && !/^\d{1,2}$/.test(t) && !ZH_HIT_STOPWORDS.has(t) && !expanded.has(t))
 }
 
 // Porter stemmer（Porter 1980 原始算法，零依赖移植）。词干只用于匹配，不入库、不展示，
@@ -360,6 +364,16 @@ export function keywordHitScore(query: string, docs: Doc[], opts: SearchOptions 
   //（两侧同滤：query 侧防字面碎片撞库，doc 侧防数字/功能词关键词占分母与假词项）。
   const q = hitKeep(tokenize(query))
   if (q.length === 0 || docs.length === 0) return []
+  // #126：关键词词项 token 集按文本缓存（同库关键词大量跨条目复用，防每候选逐关键词重切）
+  const kwTokCache = new Map<string, string[]>()
+  const kwTokensOf = (k: string): string[] => {
+    let ts = kwTokCache.get(k)
+    if (ts === undefined) {
+      ts = hitKeep(tokenize(k))
+      kwTokCache.set(k, ts)
+    }
+    return ts
+  }
   const qTf = new Map<string, number>()
   for (const t of q) qTf.set(t, (qTf.get(t) ?? 0) + 1)
 
@@ -401,10 +415,32 @@ export function keywordHitScore(query: string, docs: Doc[], opts: SearchOptions 
     // →「子本」，df=1、idf 极高也拦不住）与 1-2 位数字、功能词的单命中全部拦下；
     // 多字关键词全匹配自带 ≥2 个 bigram，走 ≥2 overlap 通道。
     let overlap = 0
-    let onlyToken = ''
-    for (const t of qTf.keys()) if (tf[di].has(t)) { overlap++; onlyToken = t }
-    const strongSingle = onlyToken.length >= 3 || (docs[di].keywords ?? []).includes(onlyToken)
-    if (overlap < 2 && !strongSingle) continue
+    let anyLong = false
+    for (const t of qTf.keys()) if (tf[di].has(t)) { overlap++; if (t.length >= 3) anyLong = true }
+    const kws = docs[di].keywords ?? []
+    // #126 规则 D（报告人与我们往返敲定的最终式）：门槛按「命中的不同关键词个数」计，
+    // 不再数 token——中文 bigram 让一个三字词自带 2 个 token（看起来→看起+起来），
+    // 数 token 等价于「撞上 1 个三字词」。「任一命中 token ≥3 字符」在中文里只可能由
+    // ASCII/数字触发（CJK token 恒 2 字）——标识符锚（3081/dsh/LoRA）无论命中几个
+    // token 都放行（「唯一」口径会误杀 暂停重启DSH×「重启dsh」这类混合命中，#126 第 2 节）。
+    // 完整命中不单独构成放行通道（报告人确认建议 1 的 fullKwHit>=1 是洞 2 的复刻；
+    // df/idf 分不出通用词与专有词的完整命中——四档阈值全零和，#126 第 4 节负结果）。
+    let pass: boolean
+    if (kws.length > 0) {
+      let kwHit = 0
+      for (const k of kws) {
+        const ts = kwTokensOf(k)
+        if (ts.length === 0) continue
+        if (ts.some((t) => qTf.has(t))) kwHit++
+      }
+      pass = kwHit >= 2 || anyLong
+    } else {
+      // 无关键词旧条目（匹配面=正文前 100 字）：#122 原 token 门槛不动（#126 确认
+      // 对它们无增量收益，不值得冒回归风险）。overlap>=2 || anyLong 与原式等价：
+      // overlap===1 时 anyLong ⟺ 原来的 onlyToken.length >= 3。
+      pass = overlap >= 2 || anyLong
+    }
+    if (!pass) continue
     const len = docToks[di].length
     const coverage = len > 0 ? overlap / Math.min(len, qLen) : 0
     let w = 1

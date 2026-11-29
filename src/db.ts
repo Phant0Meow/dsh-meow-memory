@@ -24,6 +24,8 @@ export type Level = 'soul' | 'user' | 'project' | 'fact' | 'lesson' | 'topic' | 
 export type Status = 'active' | 'archived' | 'stale'
 
 export const LEVELS: readonly Level[] = ['soul', 'user', 'project', 'fact', 'lesson', 'topic', 'rules']
+/** #126：命中链路检索面（hitQuery 的四层）。soul/user/project 走画像/全景注入，不进命中池。 */
+export const SEARCHABLE_LEVELS: readonly Level[] = ['fact', 'lesson', 'topic', 'rules']
 
 /** project 子类（用户拍板）：目标概述/项目结构/技术决策/用户原话/部署与数据/进行中。 */
 export const PROJECT_SUBCATEGORIES = ['overview', 'structure', 'decisions', 'quotes', 'ops', 'todo'] as const
@@ -442,6 +444,26 @@ export class MemoryDb {
       for (const r of rows) out.push({ row: this.fromRow(level, r), level })
     }
     return out
+  }
+
+  /** #126 写入侧：命中链路四层（fact/lesson/topic/rules）的活跃条目总数（df 占比分母）。 */
+  activeSearchableCount(): number {
+    let n = 0
+    for (const level of SEARCHABLE_LEVELS) {
+      n += (this.p(`SELECT COUNT(*) AS c FROM ${level} WHERE status = 'active'`).get() as { c: number } | undefined)?.c ?? 0
+    }
+    return n
+  }
+
+  /** #126 写入侧：关键词在活跃库中的文档频次（全词匹配：keywords JSON 里带引号定位，
+   *  防子串误计——「测试」不计入「压力测试」）。 */
+  keywordDf(term: string): number {
+    const like = `%"${term.replace(/"/g, '')}"%`
+    let n = 0
+    for (const level of SEARCHABLE_LEVELS) {
+      n += (this.p(`SELECT COUNT(*) AS c FROM ${level} WHERE status = 'active' AND keywords LIKE ?`).get(like) as { c: number } | undefined)?.c ?? 0
+    }
+    return n
   }
 
   update(level: Level, id: string, patch: MemoryPatch): boolean {

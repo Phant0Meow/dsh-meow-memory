@@ -375,16 +375,18 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
           merged: { type: 'boolean' },
           keywords: { type: 'array', items: { type: 'string' }, description: T('memory_remember.out.keywords') },
           project: { type: 'string', description: T('memory_remember.out.project') },
+          dfHint: { type: 'string', description: '高频词提醒（#126 写入侧）：关键词在活跃库中占比过高时的改词建议' },
         },
       },
       render: (_args, value) => {
-        const v = value as { level?: unknown; merged?: unknown; id?: unknown; keywords?: unknown; project?: unknown }
+        const v = value as { level?: unknown; merged?: unknown; id?: unknown; keywords?: unknown; project?: unknown; dfHint?: unknown }
         const kw = Array.isArray(v.keywords) && v.keywords.length > 0 ? `关键词：${v.keywords.join(' / ')}。` : ''
         const proj = typeof v.project === 'string' ? `项目：${v.project}。` : ''
+        const hint = typeof v.dfHint === 'string' ? ` ${v.dfHint}` : ''
         const head = v.merged ? '✅ 已合并到已有条目' : '✅ 记忆已写入'
         return [{
           type: 'text' as const,
-          text: `${head}（${String(v.level ?? 'fact')}${typeof v.id === 'string' ? `，id=${v.id}` : ''}）。${proj}${kw}无需重复调用本工具。`,
+          text: `${head}（${String(v.level ?? 'fact')}${typeof v.id === 'string' ? `，id=${v.id}` : ''}）。${proj}${kw}无需重复调用本工具。${hint}`,
         }]
       },
     },
@@ -435,6 +437,24 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
       // 锚定当前 project：带 project 参数的 memory 调用更新会话状态（命中检索用它）；"全局"与多项目（逗号分隔）不锚定。
       if (project && !isGlobalProject(project) && !project.includes(',')) setCurrentProject(workspace, source_session ?? 'unknown', project, dir)
 
+      // #126 写入侧：高频词做关键词会让该记忆「任何相关话题都蹭得到」（token 面铺得
+      // 开），读侧门槛拦不住（#126 第 6 节：过滤式之后仍留下的无关注入全是这类）——
+      // 写入时按库内 df 提醒，从源头掐。阈值 3%：报告人实测「测试」6.8%/「交接」5.3%
+      // 均无关、「重启」2.9% 沾边；小库（<50 条）df 噪音大，不提示。fail-open。
+      let dfHint = ''
+      try {
+        const total = db.activeSearchableCount()
+        if (total >= 50) {
+          const hot = keywords
+            .map((k) => ({ k, df: db.keywordDf(k) }))
+            .filter((x) => x.df / total >= 0.03)
+            .sort((a, b) => b.df - a.df)
+          if (hot.length > 0) {
+            dfHint = `⚠️ 关键词「${hot.slice(0, 3).map((x) => `${x.k}（库内 ${Math.round((x.df / total) * 100)}%）`).join('、')}」过于通用，命中注入容易字面撞车，建议改用更具体的词。`
+          }
+        }
+      } catch { /* 提示失败不阻塞写入 */ }
+
       // 去重：同 level 找相似条目 → 合并更新。只认 active（#99）：archived/stale 是
       // 被 dream/用户有意降档的条目，新内容合进去会继承隐藏状态、注入检索都不可见
       // （=新记忆被吞）；想复活归档条目走 memory_update 显式操作。
@@ -470,6 +490,7 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
           level,
           merged: true,
           keywords: after?.keywords ?? merged.keywords,
+          ...(dfHint ? { dfHint } : {}),
           ...(after?.project ? { project: after.project } : {}),
         }
       }
@@ -495,6 +516,7 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
         level,
         merged: false,
         keywords: row.keywords,
+        ...(dfHint ? { dfHint } : {}),
         ...(row.project ? { project: row.project } : {}),
       }
     },

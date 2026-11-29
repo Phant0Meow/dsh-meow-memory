@@ -1939,15 +1939,17 @@ check('hit matches llm keywords', hitLlm !== null && hitLlm.text.includes('LLM �
 const hitVoid = buildHitInjection(db2, ws2, 's-void', '好的谢谢', { hitTopK: 3 }, '.dsh-meow')
 check('void words produce no hit', hitVoid === null || !hitVoid.text.includes('LLM 关键词测试条目'))
 // importance 权重：3 星优先于 1 星（同关键词）
-const impLow = db2.insert({ level: 'fact', content: '低重要度条目', project: null, importance: 1, keywords: ['权重对比'] }).id
-const impHigh = db2.insert({ level: 'fact', content: '高重要度条目', project: null, importance: 3, keywords: ['权重对比'] }).id
-const hitImp = buildHitInjection(db2, ws2, 's-imp', '权重对比', { hitTopK: 3 }, '.dsh-meow')
+// #126 规则 D：准入需 ≥2 关键词命中，fixture 加第二关键词（单关键词完整命中不再放行）
+const impLow = db2.insert({ level: 'fact', content: '低重要度条目', project: null, importance: 1, keywords: ['权重对比', '排序基准'] }).id
+const impHigh = db2.insert({ level: 'fact', content: '高重要度条目', project: null, importance: 3, keywords: ['权重对比', '排序基准'] }).id
+const hitImp = buildHitInjection(db2, ws2, 's-imp', '权重对比排序', { hitTopK: 3 }, '.dsh-meow')
 check('importance boosts score', hitImp !== null && hitImp.text.indexOf('高重要度条目') < hitImp.text.indexOf('低重要度条目'))
 db2.update('fact', impLow, { status: 'archived' })
 db2.update('fact', impHigh, { status: 'archived' })
 // 覆盖率：多关键词条目靠单词碰瓷分低（被少关键词条目压过）
-db2.insert({ level: 'fact', content: '单词聚焦条目', project: null, keywords: ['唯一词'] })
-const hitCover = buildHitInjection(db2, ws2, 's-cover', '唯一词', { hitTopK: 3 }, '.dsh-meow')
+// #126 规则 D：准入需 ≥2 关键词命中——聚焦条目 fixture 同步加第二关键词
+db2.insert({ level: 'fact', content: '单词聚焦条目', project: null, keywords: ['唯一词', '聚焦锚'] })
+const hitCover = buildHitInjection(db2, ws2, 's-cover', '唯一词聚焦', { hitTopK: 3 }, '.dsh-meow')
 check('coverage favors focused entry', hitCover !== null && hitCover.text.includes('单词聚焦条目') && !hitCover.text.includes('LLM 关键词测试条目'))
 // 不检索本 session 建立的记忆（它们在上下文里，无需命中）
 const selfId = db2.insert({ level: 'fact', content: '本窗口刚写的独有命中词', project: null, source_session: 's-self' }).id
@@ -2481,9 +2483,10 @@ check('fork session (parentSession without origin) still injects', decisionFork.
   const ok1 = buildHitInjection(db122, ws122, 's122-ok1', '棋子本体旋转怎么调整', { hitTopK: 3 }, '.dsh-meow')
   check('#122 真话题多 token 仍命中', ok1 !== null && ok1.injectedIds.length === 1, JSON.stringify(ok1))
 
-  // 正向回归：2 字关键词全词命中（唯一 token = 完整关键词词项）
+  // 正向回归（#126 规则 D 更新）：2 字关键词完整命中不再构成单点放行（df/idf 实测
+  // 分不出通用词与专有词的完整命中——完整命中通道整体砍掉，宁缺毋滥）
   const ok2 = buildHitInjection(db122, ws122, 's122-ok2', '旋转要调整一下', { hitTopK: 3 }, '.dsh-meow')
-  check('#122 2 字关键词全词命中保留', ok2 !== null && ok2.injectedIds.length === 1, JSON.stringify(ok2))
+  check('#126 2 字关键词单点完整命中转为拦截', ok2 === null, JSON.stringify(ok2))
 
   // #103 回归：单字符关键词不被 "A，A3" 命中
   const c103 = buildHitInjection(db122, ws122, 's122-103', 'A，A3', { hitTopK: 3 }, '.dsh-meow')
@@ -2491,6 +2494,75 @@ check('fork session (parentSession without origin) still injects', decisionFork.
 
   db122.close()
   rmSync(ws122, { recursive: true, force: true })
+}
+
+// ── #126 准入门槛规则 D（按关键词个数计）+ 停用词按词展开 + 写入侧 df 提示 ──
+{
+  const ws126 = mkdtempSync(join(tmpdir(), 'mm-rule126-'))
+  const db126 = new MemoryDb(memoryDbPath(ws126))
+  db126.insert({ level: 'fact', content: '排版问题排查手册', project: null, keywords: ['看起来像排版问题'], importance: 1 })
+  db126.insert({ level: 'fact', content: '画布重绘性能说明', project: null, keywords: ['重画'], importance: 1 })
+  db126.insert({ level: 'fact', content: 'Excel 批量加列步骤', project: null, keywords: ['测试一轮'], importance: 1 })
+  db126.insert({ level: 'fact', content: '闪现落点规则说明', project: null, keywords: ['闪现落点', '禁止闪现格'], importance: 1 })
+  db126.insert({ level: 'fact', content: '喵版端口约定', project: null, keywords: ['3081'], importance: 1 })
+  db126.insert({ level: 'fact', content: '暂停重启操作手册', project: null, keywords: ['暂停重启DSH'], importance: 1 })
+  db126.insert({ level: 'fact', content: '展开对照条目', project: null, keywords: ['看起来', '重画'], importance: 1 })
+
+  // 报告人复现 1：三字词自带 2 token（看起来→看起+起来），按关键词个数计 → 1 个关键词 → 拦
+  const r1 = buildHitInjection(db126, ws126, 's126-1', '看起来应该修好了', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 复现1 三字词双 bigram 不再满足门槛', r1 === null, JSON.stringify(r1))
+
+  // 复现 2：2 字关键词完整命中不再构成单点放行
+  const r2 = buildHitInjection(db126, ws126, 's126-2', '用新 LoRA 重画一下这张', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 复现2 2字关键词完整命中拦截', r2 === null, JSON.stringify(r2))
+
+  // 复现 3：多字关键词完整命中单点同样拦截
+  const r3 = buildHitInjection(db126, ws126, 's126-3', '顺手测试一轮链路是否通畅', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 复现3 多字关键词完整命中单点拦截', r3 === null, JSON.stringify(r3))
+
+  // 对照 4：两个不同关键词各命中 → 放行
+  const r4 = buildHitInjection(db126, ws126, 's126-4', '闪现落点被禁止闪现格挡住就不能过去', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 对照4 双关键词放行', r4 !== null && r4.injectedIds.length === 1, JSON.stringify(r4))
+
+  // 对照 5：标识符（≥3 字符 token）任一命中即放行
+  const r5 = buildHitInjection(db126, ws126, 's126-5', '3081 端口又被占了', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 对照5 标识符锚放行', r5 !== null && r5.injectedIds.length === 1, JSON.stringify(r5))
+
+  // 「任一」口径：混合命中（bigram + ASCII token dsh）不被「唯一」条件误杀
+  const r6 = buildHitInjection(db126, ws126, 's126-6', '暂停一下，我需要重启dsh', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 任一标识符锚放行混合命中', r6 !== null && r6.injectedIds.length === 1, JSON.stringify(r6))
+
+  // 停用词按词展开：配置「看起来」→ 内部拦 看起+起来；无配置时双关键词放行（区分性）
+  const r7a = buildHitInjection(db126, ws126, 's126-7a', '看起来重画一下', { hitTopK: 3 }, '.dsh-meow')
+  check('#126 展开对照：无停用词双关键词放行', r7a !== null, JSON.stringify(r7a))
+  const r7 = buildHitInjection(db126, ws126, 's126-7', '看起来重画一下', { hitTopK: 3, hitStopwords: ['看起来'] }, '.dsh-meow')
+  check('#126 hitStopwords 按词展开生效', r7 === null, JSON.stringify(r7))
+
+  // 写入侧 df 提示（阈值 3%，库 ≥50 条才提示；fail-open）
+  for (let i = 0; i < 52; i++) db126.insert({ level: 'fact', content: `填充条目 ${i}`, project: null, keywords: [`f${i}词`], importance: 1 })
+  db126.insert({ level: 'fact', content: '共享关键词条目一', project: null, keywords: ['共享测试词', '独有锚词A'], importance: 1 })
+  db126.insert({ level: 'fact', content: '共享关键词条目二', project: null, keywords: ['共享测试词'], importance: 1 })
+  db126.insert({ level: 'fact', content: '共享关键词条目三', project: null, keywords: ['共享测试词'], importance: 1 })
+  const mod126 = await import('./lib/index.js')
+  const reg126 = []
+  mod126.registerMemoryTools((t) => reg126.push(t), '.dsh-meow')
+  const byName126 = Object.fromEntries(reg126.map((t) => [t.name, t]))
+  const exec126 = () => ({ agent: { session: { header: { cwd: ws126, id: 's-126w' } } } })
+  const rHint = await byName126.memory_remember.execute(
+    { content: '带共享词的条目内容说明', project: 'p', keywords: ['共享测试词', '独有锚词B'], importance: 2 },
+    exec126(),
+  )
+  check('#126 df 提示在高频词上触发', typeof rHint.dfHint === 'string' && rHint.dfHint.includes('共享测试词') && rHint.dfHint.includes('过于通用'), String(rHint.dfHint ?? ''))
+  check('#126 df 提示不误报低频词', !String(rHint.dfHint ?? '').includes('独有锚词B'))
+  const rClean = await byName126.memory_remember.execute(
+    { content: '低频词条目内容说明', project: 'p', keywords: ['低频专属词C', '低频专属词D'], importance: 2 },
+    exec126(),
+  )
+  check('#126 低频词不触发 df 提示', rClean.dfHint === undefined, String(rClean.dfHint ?? ''))
+
+  closeAllDbs()
+  db126.close()
+  rmSync(ws126, { recursive: true, force: true })
 }
 
 // ── #121 全新工作区首条消息误报「外部记忆库」 ────────────────────────────────
