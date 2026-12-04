@@ -5,7 +5,7 @@
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）打造的跨会话记忆插件。
 
-当前版本 **0.31.0** ｜ 版本变更见 [CHANGELOG.md](CHANGELOG.md) ｜ 兼容 **dsh 0.1.5**
+当前版本与 dsh 兼容范围见 [CHANGELOG.md](CHANGELOG.md)
 
 ## ✨ 功能特性
 

@@ -133,20 +133,26 @@ export function collectDreamRounds(
   const atomic: MemoryRow[] = []
   const topic: MemoryRow[] = []
   for (const level of ['project', 'fact', 'lesson', 'rules', 'soul', 'user'] as const) {
-    for (const r of db.list(level)) {
+    // #134：只取 active——archived/stale 是已作废/已完结的条目，prompt 无「复活归档」
+    // 流程（归档只在产生新条目时产生），重读全文只会白烧 dream 输入 token（报告实测
+    // 长期库 79.7 万字/轮，一半是死条目）。清单范围（source_session ∪ seen ∪ written）
+    // 与 rulesReviewDays 过滤不变。
+    for (const r of db.list(level, { status: 'active' })) {
       if (!(r.source_session === sessionId || seen.has(r.id))) continue
       if (level === 'rules' && rulesReviewDays > 0 && Date.now() - r.updated_at > rulesReviewDays * 86_400_000) continue
       atomic.push(r)
     }
   }
-  for (const r of db.list('topic')) {
+  for (const r of db.list('topic', { status: 'active' })) {
     if (r.source_session === sessionId || seen.has(r.id)) topic.push(r)
   }
   const rounds: DreamRound[] = []
   if (atomic.length > 0) rounds.push({ kind: 'atomic', groups: groupByProject(atomic) })
   rounds.push({ kind: 'topic', groups: groupByProject(topic) }) // topic 轮默认触发（空轮也让 AI 回顾建新 topic）
-  // 第 3 轮=项目总结：项目集合=候选条目 project 并集（projectList 自动排除 全局/未标记；
-  // db.list 不筛状态，前序轮归档不会让轮数中途变化）。没碰过任何项目就不发这一轮。
+  // 第 3 轮=项目总结：项目集合=候选条目 project 并集（projectList 自动排除 全局/未标记）。
+  // #134 后清单只含 active：正常路径轮次计划在 start 时快照（#69），前序轮归档不会让
+  // 轮数中途变化；快照缺失的降级重算路径下，前序轮刚归档的条目不再出现在后续清单里
+  // ——死条目本就无需复查，可接受。没碰过任何项目就不发这一轮。
   const projects = new Set<string>()
   for (const r of [...atomic, ...topic]) for (const p of projectList(r.project)) projects.add(p)
   if (projects.size > 0) rounds.push({ kind: 'project-summary', groups: [], projects: [...projects].sort() })

@@ -37,7 +37,7 @@ II. As ferramentas de memória que você tem
 [Escrevendo memória]
 
 1. Adicionar uma nova memória: memory_remember
-- Obrigatórios: content / project / keywords (8 a 13 palavras-chave de recuperação) / importance.
+- Obrigatórios: content / project / importance. keywords é opcional (extração automática do conteúdo da entrada; quando fornecido, deve ser um array JSON, ex. "keywords": ["login", "auth"] — nunca uma lista de itens separados por vírgulas fora do array).
 - Se ela se sobrepõe muito a uma entrada existente, mescle com update em vez de adicionar uma nova.
 - Se uma entrada existente está sobrecarregada e precisa ser dividida, dê memory_remember nas partes.
 

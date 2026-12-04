@@ -412,5 +412,39 @@ settings.setUiLocaleForTest('zh')
   check('mirror: memory 模式亮只读横幅', pageMem2.some((s) => s.includes('只读镜像')))
 }
 
+console.log('=== 6. #132 徽标比较：未设置(空串默认)≠已覆盖 ===')
+settings.setUiLocaleForTest('zh')
+{
+  // 渲染辅助：snapshot 按 issue 诊断实况（resolved 视图 effort 被归一化吃掉、model 保留 ""）
+  const render1342 = (value, user) => settings.MemorySettingsSection({
+    scope: {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ status: 'ready', value, user, base: {}, writable: true, mode: 'user' }),
+      set: async () => {},
+      unset: async () => {},
+    },
+  })
+  const collectClass = (node, cls, out = []) => {
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    const p = node.props ?? {}
+    if (typeof p.className === 'string' && p.className.includes(cls)) out.push(node)
+    for (const c of [].concat(p.children ?? [], node.children ?? [])) collectClass(c, cls, out)
+    return out
+  }
+  const badgeText = (b) => [].concat(b.children ?? []).join('')
+  // 未设置（value.delegate = {model:""}、effort 键不存在）：model/effort 都应显示「默认」，
+  // 且整页无「已覆盖」（resolved 视图缺字段一律按默认值参与比较）
+  const treeU = render1342({ enabled: true, delegate: { model: '' } }, { delegate: { model: '' } })
+  const badgesU = collectClass(treeU, 'meowmm_set_badge')
+  check('#132 未设置时 model/effort 徽标=默认', badgesU.filter((b) => badgeText(b) === '默认').length >= 3, `badges=${JSON.stringify(badgesU.map(badgeText))}`)
+  check('#132 未设置时整页无「已覆盖」', !badgesU.some((b) => badgeText(b) === '已覆盖'), `badges=${JSON.stringify(badgesU.map(badgeText))}`)
+  // 已设置 effort='high'：徽标=已覆盖 + 恢复默认按钮出现
+  const treeO = render1342({ enabled: true, delegate: { model: '', effort: 'high' } }, { delegate: { model: '', effort: 'high' } })
+  const badgesOv = collectClass(treeO, 'meowmm_set_badge')
+  check('#132 effort=high 显示已覆盖', badgesOv.some((b) => badgeText(b) === '已覆盖'), `badges=${JSON.stringify(badgesOv.map(badgeText))}`)
+  const resetBtns = collectClass(treeO, 'meowmm_set_reset')
+  check('#132 已覆盖时恢复默认按钮出现', resetBtns.length >= 1, String(resetBtns.length))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

@@ -5,7 +5,7 @@
 
 Memória entre sessões para o [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-Versão **0.31.0** ｜ Histórico: [CHANGELOG.md](CHANGELOG.md) ｜ Suporta **dsh 0.1.5**
+Versão e compatibilidade com o dsh: veja [CHANGELOG.md](CHANGELOG.md)
 
 ## ✨ Recursos
 

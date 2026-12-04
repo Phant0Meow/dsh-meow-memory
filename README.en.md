@@ -5,7 +5,7 @@
 
 Cross-session memory for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-Version **0.31.0** ｜ Changelog: [CHANGELOG.md](CHANGELOG.md) ｜ Supports **dsh 0.1.5**
+Version and dsh compatibility: see [CHANGELOG.md](CHANGELOG.md)
 
 ## ✨ Features
 

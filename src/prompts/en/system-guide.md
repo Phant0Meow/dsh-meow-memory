@@ -37,7 +37,7 @@ II. The memory tools you have
 [Writing memory]
 
 1. Add a new memory: memory_remember
-- Required: content / project / keywords (8-13 retrieval keywords) / importance.
+- Required: content / project / importance. keywords is optional (auto-extracted from the entry content; when provided it must be a JSON array, e.g. "keywords": ["login", "auth"] — never a bare comma list).
 - If it heavily overlaps an existing entry, merge with update instead of adding a new one.
 - If an existing entry is overloaded and needs splitting, memory_remember the pieces.
 

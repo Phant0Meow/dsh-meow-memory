@@ -106,7 +106,9 @@ if (inj) {
   check('injection has soul block', inj.text.includes('【关于你】'))
   check('injection has user block', inj.text.includes('【关于user】'))
   check('injection has guide', inj.text.includes('【记忆导引】') && inj.text.includes('用户的所有 project：'))
-  check('injection has no legacy prompt separator', !inj.text.includes('===== 长期记忆结束 =====') && !inj.text.includes('本轮用户prompt：'))
+  // #115 起注入块尾部带「inject.end 分隔 + 边界声明」硬边界（有意回归，防记忆块与
+  // 用户需求连读）；旧格式真正的病灶是「本轮用户prompt：」尾巴——依然禁止。
+  check('injection has #115 end boundary, no legacy prompt tail', inj.text.includes('===== 长期记忆结束 =====') && !inj.text.includes('本轮用户prompt：'))
   check('injected ids recorded', readFileSync(join(ws2, '.dsh-meow', 'sessions', 'test-session-1.json'), 'utf8').includes(inj.injectedIds[0]))
 }
 // 已注入过的命中不再重复注入

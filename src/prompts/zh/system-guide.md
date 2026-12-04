@@ -37,7 +37,7 @@
 【写记忆】
 
 1. 添加新记忆：memory_remember
-- 必填参数：content（内容）/ project/ keywords（8-13 个检索关键词）/ importance（重要性评估）。
+- 必填参数：content（内容）/ project/ importance（重要性评估）。keywords 可省略（省略时自动提取；提供时必须是 JSON 数组，例如 "keywords": ["登录", "鉴权"]，绝不要写成逗号串或裸列表）。
 - 与已有条目高度重复应该用update合并，更新而非新增。
 - 已有条目信息太多需要拆解，可以用memory_remember新增条目。
 
