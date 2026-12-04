@@ -105,6 +105,8 @@ export const en: Record<UiKey, string> = {
   'settings.field.profileMax.hint': 'Caps the combined number of soul + user entries injected on the first turn: both layers are ranked by importance, then by update time (newest first), keeping the top N; 0 = unlimited (default). The design-principles section is unaffected; trimmed entries stay reachable via memory_search (pass level explicitly)',
   'settings.field.reflect.label': 'Automatic reflection',
   'settings.field.reflect.hint': 'Review memory automatically after a task ends',
+  'settings.field.reinject.label': 'Re-inject memory after compaction',
+  'settings.field.reinject.hint': 'Re-injects the long-term memory block after context compaction lands. Turn off to stop the bleeding when a third-party compactor cuts frequently (each cut triggered one full re-injection); note that a large official compaction will then also no longer restore the block',
   'settings.field.reflectTurns.label': 'Reflection trigger turns',
   'settings.field.reflectTurns.hint': 'Consecutive tool steps inside one task needed to trigger at the end',
   'settings.field.privacyEnabled.label': 'Privacy preference',

@@ -244,6 +244,11 @@ const config = z.object({
   reflect: z.boolean().default(true),
   /** 单任务内连续工具 step 达到该值才在结束时触发反思（用户拍板：react ≥7 轮）。 */
   reflectTurns: z.number().min(1).max(50).default(7),
+  /** #127：上下文压缩（compaction）落地后是否重新注入长期记忆块。默认开；关闭 = 压缩
+   *  后不再补注入——第三方高频压缩插件（少量多次切刀，每刀都触发一次全量重注入）的
+   *  止损旋钮。代价：官方大压缩把已注入记忆块压掉后也不会再补（#113 的反面），设置页
+   *  hint 已写明。 */
+  reinject: z.boolean().default(true),
   /** 首次打开库时自动迁移旧 PROJECT.md。 */
   autoMigrate: z.boolean().default(true),
   /** prompt 语言（prompts/<lang>/ 语言包目录名）：决定注入/反思/dream 文案、工具
@@ -353,6 +358,7 @@ export function validateConfigUserLayer(value: unknown): void {
   reqNum('titleMax')
   reqNum('profileMax')
   reqBool('reflect')
+  reqBool('reinject')
   reqNum('reflectTurns')
   reqBool('autoMigrate')
   reqStr('promptLang')
@@ -459,6 +465,8 @@ interface ResolvedConfig {
   /** 首轮画像条数上限（soul+user 合并池截 top N；0=全量）。注入期消费（首轮+重注入）。 */
   profileMax: number
   reflect: boolean
+  /** #127：compaction 落地后是否重注入（默认开）。compaction/end 门控消费；热生效。 */
+  reinject: boolean
   reflectTurns: number
   autoMigrate: boolean
   /** undefined = 用户未配置（首次设置引导的触发信号）；运行时语言兜底 zh。 */
@@ -491,6 +499,7 @@ function resolveConfig(config: unknown): ResolvedConfig {
       ? Math.max(0, Math.round(c.profileMax))
       : 0,
     reflect: c.reflect ?? true,
+    reinject: c.reinject ?? true,
     reflectTurns: c.reflectTurns ?? 7,
     autoMigrate: c.autoMigrate ?? true,
     promptLang: typeof c.promptLang === 'string' && c.promptLang.trim() ? c.promptLang.trim() : undefined,
@@ -776,7 +785,7 @@ const SETTINGS_SOURCE_WAIT_MS = 250
 // 注册期消费的字段（projectDir/homeDir/enabled/delegate.modelSpec + setPromptLang 的
 // 启动调用）保持冻结：热改需要 dispose+重入，设置页按「需重载」语义对待（#26 同口径）。
 
-const LIVE_CONFIG_KEYS = ['hitTopK', 'hitStopwords', 'titleMax', 'reflect', 'reflectTurns', 'autoMigrate', 'promptLang', 'disabledWorkspaces'] as const
+const LIVE_CONFIG_KEYS = ['hitTopK', 'hitStopwords', 'titleMax', 'reflect', 'reinject', 'reflectTurns', 'autoMigrate', 'promptLang', 'disabledWorkspaces'] as const
 const LIVE_DREAM_KEYS = ['enabled', 'idleMinutes', 'suppressWindows', 'suppressLeadMinutes', 'checkMinutes', 'timeZone', 'rulesReviewDays'] as const
 
 /** 工作区是否在停用名单（归一后精确匹配）。导出供测试直调。 */
@@ -1411,7 +1420,10 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     // 带 error 的 end = 压缩失败、表层未变（原上下文还在），不打标记。
     if (t === 'compaction/end') {
       const err = (event.data as { error?: unknown } | undefined)?.error
-      if ((err === undefined || err === null || err === '') && typeof sid === 'string' && typeof cwd === 'string') {
+      // #127：reinject 开关（默认开，热生效）——关闭后压缩不再武装重注入，第三方高频
+      // 压缩插件的止损旋钮。上方 compaction/summary|start 分支的 releaseSeen（检索再
+      // 命中机制，本身不注 token）不受此开关影响。
+      if (resolved.reinject && (err === undefined || err === null || err === '') && typeof sid === 'string' && typeof cwd === 'string') {
         markReinjectPending(cwd, sid, resolved.projectDir)
         ctx.logger.info(`meow-memory: compaction finished, memory re-injection armed for session ${shortSessionId(sid)}`)
       }

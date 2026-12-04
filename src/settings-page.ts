@@ -100,6 +100,7 @@ const FIELDS: GroupSpec[] = [
     title: 'settings.group.reflect',
     fields: [
       { key: 'reflect', label: 'settings.field.reflect.label', type: 'bool', hint: 'settings.field.reflect.hint' },
+      { key: 'reinject', label: 'settings.field.reinject.label', type: 'bool', hint: 'settings.field.reinject.hint' },
       { key: 'reflectTurns', label: 'settings.field.reflectTurns.label', type: 'num', hint: 'settings.field.reflectTurns.hint' },
     ],
   },

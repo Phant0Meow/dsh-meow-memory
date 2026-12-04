@@ -1777,6 +1777,14 @@ check('compaction/end success arms reinjection', isReinjectPending(wsReinj, 's-r
 check('releaseSeen keeps projectsQueried for reinjection', JSON.stringify(readProjectQueried(wsReinj, 's-reinj', '.dsh-meow')) === JSON.stringify(['femo']))
 await handlers['session/event']({ id: 's-reinj2', header: { cwd: wsReinj } }, { type: 'compaction/end', time: Date.now(), data: { compactionId: 'c2', turn: null, error: 'provider failed' } })
 check('compaction/end with error does not arm', isReinjectPending(wsReinj, 's-reinj2', '.dsh-meow') === false)
+// #127：reinject 开关（默认开，热生效）——关闭后 compaction/end 不再武装重注入。
+// 默认武装已由上方 s-reinj（主 apply，未配置 reinject）覆盖。
+{
+  const t127 = makeCtx()
+  await applyGateOff(t127.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', reinject: false })
+  await t127.handlers['session/event']({ id: 's-reinj-off', header: { cwd: wsReinj } }, { type: 'compaction/end', time: Date.now(), data: { compactionId: 'c3', turn: null } })
+  check('#127 reinject:false → compaction/end does not arm', isReinjectPending(wsReinj, 's-reinj-off', '.dsh-meow') === false)
+}
 
 // ── 写痕迹（v0.23.0）：memory_remember/memory_update 落库记 written；LRU / releaseSeen 保留 ──
 const wsWritten = mkdtempSync(join(tmpdir(), 'mm-written-'))

@@ -88,6 +88,8 @@ export const UI_KEYS = [
   'settings.field.profileMax.hint',
   'settings.field.reflect.label',
   'settings.field.reflect.hint',
+  'settings.field.reinject.label',
+  'settings.field.reinject.hint',
   'settings.field.reflectTurns.label',
   'settings.field.reflectTurns.hint',
   'settings.field.privacyEnabled.label',
