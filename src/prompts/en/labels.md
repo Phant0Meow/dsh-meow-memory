@@ -49,4 +49,4 @@
 - remember.error.project: memory_remember: project is required — use "{global}" for globally applicable information, or the project name (comma-separate several projects) — add it and try again
 - remember.error.keywords: memory_remember: keywords is required — give 8-13 content keywords for retrieval (don't use the project name as a keyword) — add them and try again
 - remember.error.keywordsEmpty: memory_remember: keywords arrived but no keyword could be parsed out of it (received {received}) — pass a string array, or comma-separated text, and try again
-- remember.error.importance: memory_remember: importance is required — rate it: 4=fatal red line / health and safety, 3=stressed by the user / globally applicable, 2=a user decision or abstract conclusion, 1=trivia — add it and try again
+- remember.error.importance: memory_remember: importance is required — default to 1 or 2 and generally avoid 3 or above (3=extremely important: safety / privacy / property / a very serious problem, 4=fatal red line / health and safety), add it and try again

@@ -102,11 +102,12 @@ III. Padrões de escrita (valem tanto para memórias novas quanto atualizadas):
 - Pule as stopwords (the, and, is, with, ...) — o tokenizador as descarta, então elas não recuperam nada.
 - Se uma entrada está sendo injetada no momento errado, sem relação com o que você está discutindo, suas palavras-chave foram mal escolhidas. Atualize-as.
 
-3. importance
-- Decisões críticas e perigosas, em que errar machuca / linhas vermelhas / lessons, e qualquer coisa sobre saúde ou segurança -> 4;
-- Coisas que o usuário enfatizou, coisas que o usuário considera importantes, regras aplicáveis globalmente, informações gerais aplicáveis globalmente -> 3;
-- Decisões do usuário, conclusões abstratas que atravessam vários arquivos e são difíceis de verificar -> 2;
-- Detalhes atômicos triviais, informações de aplicação restrita, pequenas notas que valem o registro -> 1.
+3. importance (padrão 1 ou 2; 3 e acima são raros)
+- 1 = detalhes atômicos triviais, notas de aplicação restrita, pequenas coisas que valem o registro;
+- 2 = decisões do usuário, conclusões abstratas que atravessam vários arquivos e são difíceis de verificar, ou preferências/conclusões genuinamente importantes;
+- 3 = extremamente importante: segurança, privacidade, perda patrimonial, ou um problema muito sério / linha vermelha;
+- 4 = o topo dessa faixa: linhas vermelhas fatais, saúde e segurança;
+- Em geral evite 3 e acima. Entradas com importance>=3 não entram em decaimento temporal (ficam sempre no topo), então inflar uma nota comum a fixa no topo para sempre. Antes de marcar, pergunte-se: isso é realmente sobre segurança / privacidade / patrimônio / um incidente grave? Se não, use 2.
 
 4. status
 - Memórias novas são active por padrão. memory_update muda o status.

@@ -102,11 +102,12 @@ III. Writing standards (they apply to both new and updated memories):
 - Skip stopwords (the, and, is, with, ...) — the tokenizer drops them, so they retrieve nothing.
 - If an entry is being injected at the wrong moment, with no bearing on what you are discussing, its keywords are poorly chosen. Update them.
 
-3. importance
-- Critical, dangerous, get-it-wrong-and-it-hurts decisions / red lines / lessons, and anything about health or safety -> 4;
-- Things the user stressed, things the user considers important, globally applicable rules, globally applicable general information -> 3;
-- User decisions, abstract conclusions spanning several files and hard to verify -> 2;
-- Trivial atomic details, narrowly applicable information, small notes worth jotting down -> 1.
+3. importance (default 1 or 2; 3 and above are rare)
+- 1 = trivial atomic details, narrowly applicable notes, small things worth jotting down;
+- 2 = user decisions, abstract conclusions spanning several files and hard to verify, or genuinely important preferences/conclusions;
+- 3 = extremely important: safety, privacy, property loss, or a very serious problem / red line;
+- 4 = the top of that band: fatal red lines, health and safety;
+- Generally avoid 3 and above. Entries with importance>=3 skip time decay (they stay on top forever), so inflating one pins an ordinary note at the top permanently. Before tagging, ask yourself: is this really about safety / privacy / property / a severe incident? If not, use 2.
 
 4. status
 - New memories default to active. memory_update changes status.

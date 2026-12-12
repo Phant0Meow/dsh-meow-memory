@@ -9,7 +9,7 @@
 - memory_remember.param.project: 必填。项目名（level=project 时必须是具体项目名）；全局适用的信息填"全局"；同时适用于多个项目时用英文逗号分隔，如"dsh,femo"。
 - memory_remember.param.subcategory: project 子类：overview=目标概述/structure=项目结构/decisions=技术决策/quotes=用户原话/ops=部署与数据/todo=进行中。
 - memory_remember.param.goal: 话题目标句（level=topic 建议填，如"让 femGen 集成可用"）。
-- memory_remember.param.importance: 重要性（数字即可，不设上限；软引导 1-4：4=致命红线/健康安全，3=用户强调/全局适用，2=用户决策抽象总结，1=琐碎）。
+- memory_remember.param.importance: 重要性（默认 1 或 2，一般避免 3 及 3 以上：1=琐碎原子信息，2=用户决策/抽象总结或确实重要的结论，3=极其极其重要（安全/隐私/财产损失/非常严重的问题），4=致命红线/健康安全；注意 importance≥3 不参与时间衰减，标高了会永久霸榜）。
 - memory_remember.param.corrected: 是否为用户纠正的内容（level=lesson 时）。
 - memory_remember.param.keywords: 手动指定关键词（反思/dream 轮要求提取 8-13 个内容词；不传则自动 bigram 提取）。必须是 JSON 数组（例如 "keywords": ["登录", "鉴权"]）；绝不要写成逗号串或裸列表。
 - memory_remember.param.replaces: 可选。这条新记忆取代（推翻）了哪几条旧记忆：传旧条目的 id（数组，或逗号分隔的 id 文本）——省一步，写入成功后工具会顺手把这些旧条目归档（archived：不再参与注入与检索，内容不删、可随时恢复），回执里列出实际归档的 id。不传就自己写完后用 memory_update 归档旧条。拿不准 id 先 memory_search 查，或用完整 36 位 id；找不到/命中多条的不猜、原样回执。
@@ -55,7 +55,7 @@
 - memory_update.param.id: 记忆 id。
 - memory_update.param.content: 新内容（topic 重写时用：起因经过发展结果 ≤300 字）。
 - memory_update.param.status: 新状态。
-- memory_update.param.importance: 新重要性（数字即可，不设上限；软引导 1-4：4=致命红线/健康安全，3=用户强调/全局适用，2=用户决策抽象总结，1=琐碎）。
+- memory_update.param.importance: 新重要性（默认 1 或 2，一般避免 3 及 3 以上：1=琐碎原子信息，2=用户决策/抽象总结或确实重要的结论，3=极其极其重要（安全/隐私/财产损失/非常严重的问题），4=致命红线/健康安全；注意 importance≥3 不参与时间衰减，标高了会永久霸榜）。
 - memory_update.param.goal: 新目标句（topic）。
 - memory_update.param.project: 新项目名（project/fact/lesson/rules/topic）；全局信息填"全局"；多个项目用英文逗号分隔；传空字符串 = 清空归属（未标记）。
 - memory_update.param.keywords: 手动指定关键词（发现不准时主动修正/补充；不传或空数组 = 不更新关键词）。JSON 数组或逗号分隔字符串均可。

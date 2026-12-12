@@ -19,6 +19,7 @@ Look back over your chat history.
 3. Have any todos or topics been completed? -> Mark them stale (which means done);
 4. Did an entry get injected at a completely unreasonable moment, with no bearing on the task at hand? -> That means its keywords are off; update them;
 5. Do the memories you just wrote or updated make an older entry untrue? -> Archive the old one (set its status to archived); searching once more with memory_search is cheaper than leaving two contradictory entries both active.
+6. Check the importance of the entries: generally avoid 3 and above (3+ skips time decay, so an inflated mark pins it on top forever). Only something extremely important — safety, privacy, property loss, a very serious problem — deserves 3+; if you find a non-critical entry mistakenly marked 3 or higher, lower it back to 2.
 
 [3] General requirements when writing memories
 1. The rules for writing memories are in the system prompt. Put each memory at the right level and under the right label.
