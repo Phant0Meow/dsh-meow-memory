@@ -147,6 +147,35 @@ function makeHitKeep(stopwords: ReadonlySet<string>): (ts: string[]) => string[]
     ts.filter((t) => t.length >= 2 && !/^\d{1,2}$/.test(t) && !ZH_HIT_STOPWORDS.has(t) && !expanded.has(t))
 }
 
+/**
+ * 标识符关键词是否整词出现在用户消息里（#140 报告第 3 点，实测确认真实缺口）。
+ * 含 ASCII 字母或数字的关键词（型号7 / X7 / dsh / 3081）自带边界，整词出现即强信号放行。
+ * 边界要求：命中处左右都不能是字母数字——避免「ai」蹭到「said」、「X7」蹭到「X70」。
+ * 不进这条通道的两类：
+ * - 1-2 位纯数字（「7」会匹配一切，仍按 #122 拦下）；
+ * - 纯 CJK 关键词（#126 已否决子串匹配：中文无词边界，「测试」会被「压力测试」蹭到）。
+ * 背景：tokenize('型号7') = ['型号','7']，命中链路把「7」当纯数字滤掉、只剩「型号」，
+ * 单关键词单 token 过不了「≥2 个关键词命中 / 任一命中 token≥3 字符」的门槛，于是
+ * 「型号7」这种最自然的标识符写法反而永远命中不了。
+ */
+function identifierInQuery(keyword: string, query: string): boolean {
+  const k = keyword.trim().toLowerCase()
+  if (k.length < 2) return false
+  if (!/[a-z0-9]/.test(k)) return false
+  if (/^\d{1,2}$/.test(k)) return false
+  const hay = query.toLowerCase()
+  let from = 0
+  while (from <= hay.length - k.length) {
+    const i = hay.indexOf(k, from)
+    if (i < 0) return false
+    const before = i === 0 ? '' : hay[i - 1]
+    const after = i + k.length >= hay.length ? '' : hay[i + k.length]
+    if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true
+    from = i + 1
+  }
+  return false
+}
+
 // Porter stemmer（Porter 1980 原始算法，零依赖移植）。词干只用于匹配，不入库、不展示，
 // 所以"cach"这类非词形态无所谓——两侧同函数即可命中。
 const PORTER_STEP2: Record<string, string> = {
@@ -428,12 +457,14 @@ export function keywordHitScore(query: string, docs: Doc[], opts: SearchOptions 
     let pass: boolean
     if (kws.length > 0) {
       let kwHit = 0
+      let idKw = false
       for (const k of kws) {
         const ts = kwTokensOf(k)
-        if (ts.length === 0) continue
-        if (ts.some((t) => qTf.has(t))) kwHit++
+        if (ts.length > 0 && ts.some((t) => qTf.has(t))) kwHit++
+        // 标识符关键词（含 ASCII 字母/数字）整词出现在消息里 → 同「强信号」放行。
+        if (!idKw && identifierInQuery(k, query)) idKw = true
       }
-      pass = kwHit >= 2 || anyLong
+      pass = kwHit >= 2 || anyLong || idKw
     } else {
       // 无关键词旧条目（匹配面=正文前 100 字）：#122 原 token 门槛不动（#126 确认
       // 对它们无增量收益，不值得冒回归风险）。overlap>=2 || anyLong 与原式等价：

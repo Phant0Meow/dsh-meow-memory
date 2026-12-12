@@ -4,7 +4,7 @@
  * 部分 2：apply 级（mock ctx：工具注册、pre-step 注入、turn-stopping 反思、disabled）。
  * 用法：node test.mjs（先 build）
  */
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, utimesSync, renameSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -73,6 +73,12 @@ import {
   minutesInTimeZone,
   isDreamSuppressed,
   collectDreamStates,
+  invalidateDreamSnapshot,
+  DreamStateBroadcast,
+  openDbCount,
+  sweepIdleDbs,
+  DB_IDLE_TTL_MS,
+  DREAM_LEASE_MS,
   sessionEventsOf,
   sweepHomeLogs,
   DEFAULT_HOME_DIR,
@@ -221,6 +227,46 @@ check('update by prefix', db.update('topic', topicId.slice(0, 8), { status: 'act
   dbT.close()
   closeAllDbs() // 工具内部 getDb 的缓存连接一并关掉（Windows 文件锁）
   rmSync(wsT, { recursive: true, force: true })
+}
+
+// ── #140：replaces —— 写入时顺手把被取代的旧条目归档（失效）───────────────
+// 报告人的真实缺口：纠正一个旧结论时，工具没有任何动作替你把旧条目失效，纠正
+// 只是「又加了一条 active」，旧条目照样参与注入与检索（全靠 AI 记得再调一次
+// memory_update）。replaces 把这一步并进写入：opt-in，不传则行为完全不变。
+{
+  const wsSup = mkdtempSync(join(tmpdir(), 'mm-supersede-'))
+  const modSup = await import('./lib/index.js')
+  const toolsSup = []
+  modSup.registerMemoryTools((t) => toolsSup.push(t), '.dsh-meow')
+  const byNameSup = Object.fromEntries(toolsSup.map((t) => [t.name, t]))
+  const execSup = () => ({ agent: { session: { header: { id: 'win-sup', cwd: wsSup } } } })
+
+  const oldSup = await byNameSup.memory_remember.execute({ content: '旧结论：配置文件在插件包根目录', project: 'p', keywords: ['配置'], importance: 2 }, execSup())
+  check('#140 前置：旧条目写入为 active', getDb(wsSup, '.dsh-meow').findById(oldSup.id)?.row.status === 'active')
+
+  const newSup = await byNameSup.memory_remember.execute({
+    content: '纠正：配置实际在 profile 的 cordis.patch.yml，包根那份是旧版遗留',
+    project: 'p',
+    keywords: ['配置'],
+    importance: 2,
+    replaces: [oldSup.id],
+  }, execSup())
+  const dbSup = getDb(wsSup, '.dsh-meow')
+  check('#140 replaces 把旧条目置为 archived', dbSup.findById(oldSup.id)?.row.status === 'archived')
+  check('#140 回执回传归档的 id', Array.isArray(newSup.archived) && newSup.archived.includes(oldSup.id), JSON.stringify(newSup.archived))
+  check('#140 新条目本身仍是 active', dbSup.findById(newSup.id)?.row.status === 'active')
+  check('#140 归档后退出可检索集合（默认只搜 active）', !dbSup.listSearchable('fact').some((r) => r.id === oldSup.id))
+  const renderSup = byNameSup.memory_remember.output.render([], newSup)
+  check('#140 回执渲染写明已归档', String(renderSup[0]?.text ?? '').includes('已归档'))
+
+  const plainSup = await byNameSup.memory_remember.execute({ content: '一条普通记忆（不传 replaces）', project: 'p', keywords: ['普通'], importance: 1 }, execSup())
+  check('#140 不传 replaces 时回执不含归档字段（向后兼容）', plainSup.archived === undefined && plainSup.replacesMissing === undefined)
+
+  const missSup = await byNameSup.memory_remember.execute({ content: '带垃圾 id 的条目', project: 'p', keywords: ['垃圾'], importance: 1, replaces: 'zzzzzzzzz-doesnotexist' }, execSup())
+  check('#140 找不到的 id 不猜、进 replacesMissing', Array.isArray(missSup.replacesMissing) && missSup.replacesMissing.length === 1 && (missSup.archived ?? []).length === 0)
+
+  closeAllDbs()
+  rmSync(wsSup, { recursive: true, force: true })
 }
 
 // ── 隐私倾向：privacy.enabled=true 时 memory_remember / memory_update 描述追加红线句；
@@ -1005,6 +1051,54 @@ check(
 )
 dbSteerFail.close()
 
+// #135 脏时间戳（报告人库里 updated_at 是 'YYYY-MM-DD HH:MM:SS' 文本，来源是旧
+// dream_at 合并时 SQLite 的 MAX() 取文本，或外部导入）：
+// ① 重开库时规范化成毫秒整数（根因修复，历史脏数据一次性治好）；
+// ② 即便规范化漏掉（开库后又被外部改成文本），建消息也不许抛——formatTime 只认
+//    number，非法值降级为「—」；
+// ③ 以前这里抛 RangeError 后 releaseDream 不执行，租约留在库里，本窗口此后所有
+//    /dream 都回「已有任务在进行中」且重启不解。现在必须能正常起、也正常放。
+{
+  const wsBad = mkdtempSync(join(tmpdir(), 'mm-bad-ts-'))
+  const badText = '2026-11-13 14:31:55'
+  const badMillis = Date.UTC(2026, 10, 13, 14, 31, 55)
+  const dbBad = new MemoryDb(memoryDbPath(wsBad))
+  dbBad.touchWindow('win-bad-ts', wsBad, Date.now())
+  const recBad = dbBad.insert({ level: 'fact', content: '脏时间戳用例', source_session: 'win-bad-ts' })
+  dbBad.db.prepare('UPDATE fact SET updated_at = ? WHERE id = ?').run(badText, recBad.id)
+  dbBad.db.prepare('UPDATE windows SET last_dream_time = ? WHERE session_id = ?').run(badText, 'win-bad-ts')
+  dbBad.close()
+
+  const dbBad2 = new MemoryDb(memoryDbPath(wsBad)) // 重开 = 升级/规范化入口
+  const rep = dbBad2.db.prepare('SELECT updated_at, typeof(updated_at) AS t FROM fact WHERE id = ?').get(recBad.id)
+  check('#135: 重开库把文本 updated_at 规范化为毫秒整数', rep.t === 'integer' && rep.updated_at === badMillis, JSON.stringify(rep))
+  const repWin = dbBad2.db.prepare("SELECT last_dream_time AS v, typeof(last_dream_time) AS t FROM windows WHERE session_id = 'win-bad-ts'").get()
+  check('#135: windows.last_dream_time 同样规范化', repWin.t === 'integer' && repWin.v === badMillis, JSON.stringify(repWin))
+
+  // ② 模拟「开库后才脏」（外部改库）：建消息不许崩，时间显示降级
+  dbBad2.db.prepare('UPDATE fact SET updated_at = ? WHERE id = ?').run(badText, recBad.id)
+  let badMsg = ''
+  let badThrew = false
+  try {
+    const msg = buildDreamMessage(dbBad2, 'win-bad-ts', Date.now(), collectDreamRounds(dbBad2, 'win-bad-ts', wsBad, '.dsh-meow'), 0)
+    badMsg = msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+  } catch {
+    badThrew = true
+  }
+  check('#135: 文本时间戳下 buildDreamMessage 不抛（formatTime 降级）', badThrew === false)
+  check('#135: 非法时间显示为占位符「—」', badThrew === false && badMsg.includes('—'))
+
+  // ③ 修复前：抛错 + 租约泄漏；现在：正常起、正常放
+  const steeredBad = []
+  const agentBad = { session: { header: { id: 'win-bad-ts', cwd: wsBad } }, steer: (m) => steeredBad.push(m) }
+  check('#135: 规范化后可正常起 dream（不再抛 + 租约不泄漏）', startWindowDream({}, agentBad, wsBad, '.dsh-meow') === true && steeredBad.length === 1)
+  check('#135: dream 起后租约存在', getDb(wsBad, '.dsh-meow').getDreamLease('win-bad-ts') !== null)
+  abortDream(agentBad, '.dsh-meow')
+  check('#135: abort 后租约释放', getDb(wsBad, '.dsh-meow').getDreamLease('win-bad-ts') === null)
+  dbBad2.close()
+  closeAllDbs()
+}
+
 // 跨实例推进（原「孤儿收尾」）：状态在 DB 租约，任何实例的 turn-stopping 都能推进/收尾
 const wsOrphan = mkdtempSync(join(tmpdir(), 'mm-orphan-'))
 const dbOrphan = new MemoryDb(memoryDbPath(wsOrphan))
@@ -1111,6 +1205,78 @@ const wsNoDb = mkdtempSync(join(tmpdir(), 'mm-nodb-'))
 const iconStates2 = collectDreamStates([{ header: { id: 'any', cwd: wsNoDb }, revision: 'r1' }])
 check('dream-states: workspace without memory db skipped (no db created)', iconStates2.dreamed.length === 0 && iconStates2.dreaming.length === 0 && !existsSync(join(wsNoDb, '.dsh-meow', 'memory.db')))
 dbIcon.close()
+
+// ── #139：历史工作区库句柄不常驻（读完即关 + 60s 快照缓存 + 空闲回收）────────────
+// 现场：dsh web 长期运行时，启动扫描 / GUI 每 60s 轮询 / dream 扫描都会把每个历史
+// 工作区的 memory.db 打开并一直持有 → Windows 上项目文件夹删不掉、挪不动。
+{
+  // ① 空闲回收：getDb 建常驻句柄，超 TTL 且无活跃 dream 租约 → 关库，目录可改名
+  const wsIdle = mkdtempSync(join(tmpdir(), 'mm-idle-db-'))
+  const _dbIdle = getDb(wsIdle, '.dsh-meow')
+  const beforeIdle = openDbCount()
+  check('#139 getDb 建常驻缓存句柄', beforeIdle >= 1)
+  const closedIdle = sweepIdleDbs(DB_IDLE_TTL_MS, DREAM_LEASE_MS, Date.now() + DB_IDLE_TTL_MS + 1)
+  check('#139 超时且无 dream 租约的库被回收', closedIdle >= 1 && openDbCount() < beforeIdle, `closed=${closedIdle}`)
+  let renameOk = true
+  try {
+    renameSync(join(wsIdle, '.dsh-meow', 'memory.db'), join(wsIdle, '.dsh-meow', 'memory.db.renamed'))
+  } catch {
+    renameOk = false
+  }
+  check('#139 回收后库文件句柄已释放（可改名，Windows 同款判据）', renameOk === true)
+
+  // ② 有活跃 dream 租约的库不被回收（心跳/推进要用）
+  const wsLease = mkdtempSync(join(tmpdir(), 'mm-idle-lease-'))
+  const dbLease = getDb(wsLease, '.dsh-meow')
+  dbLease.touchWindow('s-lease', wsLease, Date.now())
+  dbLease.claimDream('s-lease', 'idle-test-owner', Date.now(), DREAM_LEASE_MS)
+  check('#139 活跃租约能被识别', dbLease.hasActiveDreamLease(DREAM_LEASE_MS) === true)
+  const beforeLease = openDbCount()
+  sweepIdleDbs(0, DREAM_LEASE_MS)
+  check('#139 有活跃 dream 租约的库不被回收', openDbCount() === beforeLease)
+  dbLease.releaseDream('s-lease')
+  sweepIdleDbs(0, DREAM_LEASE_MS)
+  check('#139 租约释放后可回收', openDbCount() < beforeLease)
+
+  // ③ GUI 快照：60s 缓存命中不重开库；失效后立刻读到真状态
+  const wsSnap = mkdtempSync(join(tmpdir(), 'mm-snap-'))
+  const dbSnap = new MemoryDb(memoryDbPath(wsSnap))
+  dbSnap.touchWindow('s-snap', wsSnap, Date.now() - 1000)
+  dbSnap.finishDream('s-snap', Date.now() - 500)
+  check('#139 快照首次读到 dreamed', collectDreamStates([{ id: 'x', cwd: wsSnap }]).dreamed.includes('s-snap'))
+  dbSnap.touchWindow('s-snap', wsSnap, Date.now()) // 有新活动 → 不该再算 dreamed
+  check('#139 60 秒内复用快照（不重复开库）', collectDreamStates([{ id: 'x', cwd: wsSnap }]).dreamed.includes('s-snap'))
+  invalidateDreamSnapshot(wsSnap)
+  check('#139 失效后重读快照（状态即时更新）', collectDreamStates([{ id: 'x', cwd: wsSnap }]).dreamed.length === 0)
+  dbSnap.finishDream('s-snap', Date.now()) // 回到 dreamed
+  check('#139 再缓存期内仍读旧快照', collectDreamStates([{ id: 'x', cwd: wsSnap }]).dreamed.length === 0)
+  const snapBroadcast = new DreamStateBroadcast(undefined, () => wsSnap)
+  snapBroadcast.broadcast('s-snap', 'dreamed')
+  check('#139 广播状态变化后快照失效（不会被旧快照盖回去）', collectDreamStates([{ id: 'x', cwd: wsSnap }]).dreamed.includes('s-snap'))
+  dbSnap.close()
+
+  // ④ dream 扫描：读完即关，不常驻句柄（窗口已 dream 过 = 不需要启动，纯读判定）
+  const cfg139 = { enabled: true, idleMinutes: 180, checkMinutes: 15, suppressWindows: [], suppressLeadMinutes: 15, timeZone: 'Asia/Shanghai', rulesReviewDays: 2 }
+  const wsSweep = mkdtempSync(join(tmpdir(), 'mm-sweep-temp-'))
+  const dbSweep = new MemoryDb(memoryDbPath(wsSweep))
+  dbSweep.touchWindow('s-sweep', wsSweep, Date.now() - 1000)
+  dbSweep.finishDream('s-sweep', Date.now() - 500)
+  dbSweep.close()
+  const beforeSweep = openDbCount()
+  dreamSweepOnce({ get: () => undefined }, cfg139, '.dsh-meow', new Map([['s-sweep', wsSweep]]))
+  check('#139 dream 扫描读完即关（不常驻句柄）', openDbCount() === beforeSweep)
+
+  // ⑤ 启动窗口索引扫描：同样不常驻句柄
+  const wsIdx = mkdtempSync(join(tmpdir(), 'mm-idx-temp-'))
+  const dbIdx = new MemoryDb(memoryDbPath(wsIdx))
+  dbIdx.touchWindow('s-idx', wsIdx, Date.now())
+  dbIdx.close()
+  const idxFile = join(mkdtempSync(join(tmpdir(), 'mm-idx-home-')), 'window-index.json')
+  writeFileSync(idxFile, JSON.stringify({ 's-idx': wsIdx }), 'utf8')
+  const beforeIdx = openDbCount()
+  loadWindowIndex('.dsh-meow', idxFile)
+  check('#139 启动索引扫描读完即关（不常驻句柄）', openDbCount() === beforeIdx)
+}
 
 // ── dream 时区（用户系统是美区时间，抑制时段必须按 Asia/Shanghai 算） ───────
 const midnightUtc = new Date('2026-08-15T00:00:00.000Z')
@@ -1234,6 +1400,32 @@ check('new session gets hits', inj3 !== null && inj3.text.includes('3081 端口�
   check('hit truncation: exhausted → null', h3 === null)
   dbH.close()
   rmSync(wsH, { recursive: true, force: true })
+}
+// ── #140-③：标识符关键词（型号7 / X7）整词命中，短数字「7」仍拦 ─────────────
+// 实测背景（2026-12-12）：tokenize('型号7') = ['型号','7']，命中链路把「7」当纯数字
+// 滤掉、只剩「型号」，单关键词单 token 过不了准入门槛 → 「型号7」永远命中不了。
+// 修法：含 ASCII 字母/数字的关键词整词出现在消息里（左右非字母数字）即强信号放行；
+// 1-2 位纯数字与纯中文关键词仍按 #122/#126 的结论处理。
+{
+  const wsKw = mkdtempSync(join(tmpdir(), 'mm-kw-ident-'))
+  const dbKw = new MemoryDb(memoryDbPath(wsKw))
+  const insKw = (content, keywords) => dbKw.insert({ level: 'fact', content, keywords, project: null, created_at: 1000 })
+  insKw('型号7 的接线方式', ['型号7'])
+  insKw('7 号端口的默认值', ['7'])
+  insKw('X7 的固件版本', ['X7'])
+  insKw('压力测试的结论', ['测试'])
+  const hitHasKw = (sid, q, needle) => {
+    const inj = buildHitInjection(dbKw, wsKw, sid, q, { hitTopK: 5 }, '.dsh-meow')
+    return inj !== null && inj.text.includes(needle)
+  }
+  check('#140 标识符关键词「型号7」整词命中', hitHasKw('kw1', '型号7 怎么接线', '型号7 的接线'))
+  check('#140 纯数字「7」仍被拦（不匹配一切）', !hitHasKw('kw2', '7 号端口怎么配', '7 号端口的默认值'))
+  check('#140 短标识符「X7」整词命中', hitHasKw('kw3', 'X7 怎么刷', 'X7 的固件版本'))
+  check('#140 边界：X70 不命中 X7（左右须非字母数字）', !hitHasKw('kw4', 'X70 怎么刷', 'X7 的固件版本'))
+  check('#140 纯中文关键词不被子串蹭（#126 结论保持）', !hitHasKw('kw5', '压力测试怎么做', '压力测试的结论'))
+  dbKw.close()
+  closeAllDbs()
+  rmSync(wsKw, { recursive: true, force: true })
 }
 // ── #91：注入=使用。buildHitInjection 后 hit_count/last_accessed_at 要刷新 ──
 {
@@ -1430,6 +1622,38 @@ const { ctx, tools, handlers } = makeCtx()
 await applyGateOff(ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh' })
 check('eight tools registered', tools.length === 8 && ['memory_remember', 'memory_search', 'memory_find_similar', 'memory_read', 'memory_update', 'memory_dream', 'memory_project', 'memory_home']
   .every((name) => tools.some((t) => t.name === name)), `got ${tools.map((t) => t.name).join(',')}`)
+
+// #141：工具名撞车不许掀翻整个插件。
+// 报告人现场：宿主全局工具层同名即抛（dsh-tools NamedEntries），此前一个 register
+// 抛错就整段 apply 中断 → plugin.failed → 注入/检索/反思/dream 全停摆。撞名来源多为
+// 别的插件占了同名全局工具，或本插件被 profile 装了多份；插件侧只做降级 + 记清楚是谁。
+{
+  const warns141 = []
+  const registered141 = []
+  const ctx141 = {
+    logger: { info: () => {}, warn: (m) => warns141.push(String(m)), error: (m) => warns141.push(String(m)) },
+    tools: {
+      register: (t) => {
+        if (t.name === 'memory_search') {
+          throw new Error('tool "memory_search" is already registered (for a per-agent variant, register through that agent\'s `agent.ctx` instead)')
+        }
+        registered141.push(t.name)
+      },
+    },
+    on: () => {},
+    effect: () => () => {},
+    subagents: { start: () => { throw new Error('subagents not expected in tests') } },
+  }
+  let threw141 = false
+  try {
+    await applyGateOff(ctx141, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh' })
+  } catch {
+    threw141 = true
+  }
+  check('#141 单个工具撞名不再让 apply 抛错（不再 plugin.failed 全停摆）', threw141 === false)
+  check('#141 其余工具照常注册', registered141.includes('memory_remember') && registered141.includes('memory_dream') && registered141.includes('memory_project') && !registered141.includes('memory_search'), registered141.join(','))
+  check('#141 撞名日志点名是哪个工具', warns141.some((m) => m.includes('memory_search')), warns141.join(' | ').slice(0, 200))
+}
 
 // memory_home 工具：查询 / 非法 target 防误切 / 合法切换（走 switchHomeDir 真链路）
 // DSH_HOME 整块隔离（#70 起切换会写 $DSH_HOME/storages 指针，不许污染真实宿主目录）
@@ -2407,6 +2631,49 @@ check('fork session (parentSession without origin) still injects', decisionFork.
 
   closeAllDbs() // Windows 文件锁
   rmSync(wsCap, { recursive: true, force: true })
+}
+
+// ── #138 真用户插话解除整理轮步数上限 ───────────────────────────────────────
+// 报告人场景：整理/反思轮跑到一半用户插话接着干自己的活，那批工具步仍被算进
+// 「整理轮预算」——第 31 步被塞「立即收尾」，第 37 步直接 throw 熔断用户任务。
+// 判据：turn/start 后出现 source.kind='user' 的消息 → 本轮不再是插件轮，上限不再生效。
+{
+  const wsU = mkdtempSync(join(tmpdir(), 'mm-step-user-'))
+  const dbU = getDb(wsU, '.dsh-meow')
+  const uAgent = { session: { id: 's-user', header: { cwd: wsU, id: 's-user' } }, steer: () => {} }
+  const uRun = () => preStep({ agent: uAgent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+  const uOutcome = () => uRun().then((r) => ({ kind: 'ok', r }), (e) => ({ kind: 'threw', e }))
+  dbU.claimDream('s-user', 'user-owner', Date.now(), 30 * 60_000)
+
+  handlers['session/event'](uAgent.session, { type: 'turn/start', data: {} })
+  handlers['session/event'](uAgent.session, { type: 'user/message', data: { content: [{ type: 'text', text: '[meow-memory-dream] 整理任务' }] } })
+  let uPre = true
+  for (let i = 0; i < 29; i++) if ((await uOutcome()).kind !== 'ok') { uPre = false; break }
+  check('#138 前置：整理轮前 29 步放行（上限仍然生效的基线）', uPre === true)
+
+  // 真用户插话（source.kind='user'）→ 本轮归属交给用户
+  handlers['session/event'](uAgent.session, { type: 'user/message', data: { content: [{ type: 'text', text: '等一下，先把用户这个 bug 修完' }], source: { kind: 'user' } } })
+
+  // 用户的长任务继续跑 40 步：不该再注入收尾提醒，也不该熔断
+  let uThrew = false
+  let uInjected = 0
+  for (let i = 0; i < 40; i++) {
+    const r = await uOutcome()
+    if (r.kind !== 'ok') { uThrew = true; break }
+    uInjected += r.r.messages.length
+  }
+  check('#138 用户插话后 40 步不再熔断', uThrew === false)
+  check('#138 用户插话后不再注入收尾提醒', uInjected === 0, `injected=${uInjected}`)
+  check('#138 用户插话后 dream 租约未被熔断清掉', dbU.getDreamLease('s-user') !== null)
+
+  // 同轮里下一组 dream marker 到达：不许把用户轮拉回插件轮
+  handlers['session/event'](uAgent.session, { type: 'user/message', data: { content: [{ type: 'text', text: '[meow-memory-dream] 下一组' }] } })
+  let uThrew2 = false
+  for (let i = 0; i < 40; i++) if ((await uOutcome()).kind !== 'ok') { uThrew2 = true; break }
+  check('#138 同轮后续 marker 不把用户轮拉回插件轮（仍不熔断）', uThrew2 === false)
+
+  closeAllDbs() // Windows 文件锁
+  rmSync(wsU, { recursive: true, force: true })
 }
 
 // ── #123 id 回执完整化 + 读路径歧义守卫 ─────────────────────────────────────

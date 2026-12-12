@@ -11,12 +11,14 @@ Look back over your chat history.
 - Did the user lay down a design principle or a rule of behavior? -> Record it in rules.
 - Did the user say anything while explaining the project's design thinking, framework, or reasoning? -> Preserve their own words, at the right level.
 - Any important facts, conclusions, or decisions?
+4. Does the memory you just created with memory_remember replace an older one? If so, use the replaces parameter (pass the old entry's id; the tool archives that old entry for you). Without replaces, archive the old entry yourself with memory_update afterwards. Never leave both the old and the new one active. If you are unsure of the id, look it up with memory_search first (use status:'all' to reach historical conclusions).
 
 [2] Look back at every memory injected into this context, weigh it against your latest progress, and decide: does anything need updating?
 1. Is there an entry you are now certain is out of date (the user said so themselves, or changed their mind)? -> Update its content; don't leave it sitting there.
-2. Did you find an entry that is wrong, or that actively misled you? -> Correct it, or mark it archived (which means delete);
+2. Did you find an entry that is wrong, or that actively misled you? -> Correct it, or mark it archived (invalidated: no longer injected or searched, content kept and restorable);
 3. Have any todos or topics been completed? -> Mark them stale (which means done);
 4. Did an entry get injected at a completely unreasonable moment, with no bearing on the task at hand? -> That means its keywords are off; update them;
+5. Do the memories you just wrote or updated make an older entry untrue? -> Archive the old one (set its status to archived); searching once more with memory_search is cheaper than leaving two contradictory entries both active.
 
 [3] General requirements when writing memories
 1. The rules for writing memories are in the system prompt. Put each memory at the right level and under the right label.

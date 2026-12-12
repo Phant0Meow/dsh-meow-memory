@@ -1,6 +1,6 @@
 {
   "name": "meow-memory",
-  "version": "0.33.6",
+  "version": "0.33.7",
   "description": "Cross-session project memory for DeepSeek Harness: seven-layer SQLite memory, first-turn snapshot injection, per-message keyword hits, memory_remember/search/project tools, automatic reflection with reflection-fold UI, and idle-triggered dream consolidation (peak-hour suppressed).",
   "keywords": [
     "deepseek-harness",
@@ -24,7 +24,11 @@
     "lib/client.js",
     "lib/client.js.map",
     "lib/prompts/**",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "docs/**",
+    "CHANGELOG.md",
+    "src/i18n/README.md",
+    "src/prompts/README.md"
   ],
   "repository": {
     "type": "git",
@@ -43,7 +47,7 @@
     "prepare": "node build.mjs",
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
-    "test": "node tests/build-host-peers.mjs && npm run build && node scripts/check-lang.mjs && node test.mjs && node tests/config-volatile.mjs && node tests/trust.mjs && node tests/client-fold.mjs && node tests/client-multiview.mjs && node tests/client-i18n.mjs && node tests/settings-page.mjs && node tests/client-delegate-notice.mjs && node tests/client-delegate-vanish.mjs && node tests/client-dream-icon.mjs && node tests/client-dream-skip.mjs",
+    "test": "node tests/build-host-peers.mjs && npm run build && node scripts/check-lang.mjs && node test.mjs && node tests/config-volatile.mjs && node tests/trust.mjs && node tests/client-fold.mjs && node tests/client-multiview.mjs && node tests/client-i18n.mjs && node tests/settings-page.mjs && node tests/client-delegate-notice.mjs && node tests/client-delegate-vanish.mjs && node tests/client-dream-icon.mjs && node tests/client-dream-skip.mjs && node tests/readme-links.mjs",
     "check-lang": "node scripts/check-lang.mjs",
     "link-workspace": "powershell -ExecutionPolicy Bypass -File scripts/link-workspace.ps1"
   },
@@ -62,3 +66,4 @@
     }
   }
 }
+

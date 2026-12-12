@@ -39,6 +39,7 @@
 1. 添加新记忆：memory_remember
 - 必填参数：content（内容）/ project/ importance（重要性评估）。keywords 可省略（省略时自动提取；提供时必须是 JSON 数组，例如 "keywords": ["登录", "鉴权"]，绝不要写成逗号串或裸列表）。
 - 与已有条目高度重复应该用update合并，更新而非新增。
+- 你用 memory_remember 新建记忆时，如果这条记忆替代（推翻）了某条旧记忆，请使用 replaces 参数传旧条目 id——工具会顺手把旧条归档；不传就自己用 memory_update 归档旧条。新旧并存只会让检索把两个相反的结论一起给你。
 - 已有条目信息太多需要拆解，可以用memory_remember新增条目。
 
 2. 更新已有记忆条目：memory_update
@@ -60,6 +61,7 @@
 - 默认 top 10 = 前 5 条按相关度取（不排除任何记忆，包括已注入/已检索/本 session 建立的）+ 后 5 条绕开已注入/已检索的记忆补齐。
 - 默认搜 fact/lesson/topic/rules；
 - 支持选择性搜索某个 level/project/status（可多选，逗号分割）。
+- 已归档/已完结的条目默认搜不到：要翻旧账、查历史结论或恢复某条时，传 status:'all'（或 status:'archived'）；恢复用 memory_update 把 status 改回 active。
 - 支持按时间检索，如 days: 30 = 只搜最近 30 天创建的。
 - 默认top k = 10，但可选择 k = 1-50。
 
@@ -107,7 +109,7 @@
 4. status 准则
 - 新建记忆默认 active 状态。memory_update 可修改 status。
 - stale=完结（todo 完成 → stale 视为 done）；
-- archived=删除（过时信息、作废、重复、被替代的旧版本）；
+- archived=失效（作废、重复、被替代的旧版本：不参与注入与检索，但内容保留——memory_search 传 status:'all' 能查到，memory_update 改回 active 就恢复）；
 - 其他情况保持 active 不改标。
 
 5. project 准则

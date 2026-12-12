@@ -9,7 +9,8 @@ function shortSessionId(sid) {
   return (sid.startsWith('session-') ? sid.slice(8) : sid).slice(0, 8)
 }
 
-const WS = 'D:\\myFiles\\dsh'
+// 工作区路径从参数/环境变量取，不写死本地路径（发布红线：仓库里不留个人环境信息）。
+const WS = process.argv[2] ?? process.env.DIAG_WS ?? process.cwd()
 const DIR = '.dsh-meow'
 const now = Date.now()
 const db = getDb(WS, DIR)

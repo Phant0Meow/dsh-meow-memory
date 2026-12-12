@@ -25,20 +25,21 @@ The seven memory tools meow-memory registers, with every parameter and return va
 
 ## `memory_remember` — write
 
-`content` / `project` / `keywords` / `importance` are required; **a missing one raises its own error and asks you to fill it in**. Writes deduplicate and merge automatically and return a read-back confirmation (keywords, project).
+`content` / `project` / `importance` are required; **a missing one raises its own error and asks you to fill it in**. `keywords` is optional (auto-extracted bigrams from the body when omitted). Writes deduplicate and merge automatically and return a read-back confirmation (keywords, project).
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `content` | string | — | Required. The memory body |
 | `project` | string | — | Required. Project name; global information uses the global marker |
-| `keywords` | string[] | — | Required. Retrieval keywords (hits are keyword-based, not full-text) |
+| `keywords` | string[] \| string | — | Optional. Retrieval keywords (hits are keyword-based, not full-text); auto-extracted when omitted |
 | `importance` | integer | `1` | Required. Weight, participates in hit scoring |
 | `level` | enum | `fact` | One of `soul` / `user` / `project` / `fact` / `lesson` / `topic` / `rules` |
 | `subcategory` | enum | — | Only honoured when `level=project`: `overview` / `structure` / `decisions` / `quotes` / `ops` / `todo` |
 | `goal` | string | — | Goal sentence (used by the `topic` layer) |
 | `corrected` | boolean | `false` | Whether this is a correction-type memory |
+| `replaces` | string[] \| string | — | Optional. Which older entries (ids) this one replaces; after a successful write they are set to `archived` (invalidated from injection and search, content kept and restorable with `memory_update({status:'active'})`). Missing or ambiguous short ids are **never guessed** — they come back verbatim |
 
-**Returns**: `ok` / `id` / `level` / `merged` (whether it merged into an existing entry) / `keywords` / `project`.
+**Returns**: `ok` / `id` / `level` / `merged` (whether it merged into an existing entry) / `keywords` / `project` / `archived` (ids of older entries archived by this write) / `replacesMissing` (ids not found or ambiguous).
 
 > A missing `keywords` and a `keywords` that yields nothing after parsing return **different error messages** (issue #24).
 

@@ -1,5 +1,62 @@
 # Changelog
 
+## v0.33.7 (2026-12-12)
+
+### 修复：dream 租约泄漏——建消息抛异常后整窗卡在「已有 dream 任务在进行中」（#135）
+
+- 根因（报告人源码定位，核实属实）：`startWindowDream` 里 `claimDream` 之后 `buildDreamMessage` 裸调用，抛错时 `releaseDream` 不执行，租约留在库里 → 此后该窗口所有 `/dream` 都被拒，重启也不解（租约在 DB 里，不在内存）。
+- 触发源是脏时间戳：`updated_at` 为文本（如 `'2026-11-13 14:31:55'`）时 `new Date(x).toISOString()` 抛 `RangeError: Invalid time value`。文本来源之一是旧库 `dream_at` 合并——SQLite 类型序 TEXT > INTEGER，`MAX()` 遇文本会把文本原样写回 `updated_at`。
+- 修法三层：① `MemoryDb.upgrade()` 打开库时把文本时间戳按 UTC 规范化成毫秒（`windows.last_event_time/last_dream_time` 同办，解析不了的置 NULL），历史脏数据一次性治好；② `formatTime` 只认 number，非法值显示占位符「—」，不再抛；③ `startWindowDream` / `advanceDream` 里 claim/推进之后的每一步（快照写入、建消息、投递）都兜进 try/catch，异常一律释放租约并记 `dream-debug.log`，下个周期干净重来。
+- 回归测试 7 例：文本时间戳规范化、脏值下建消息不抛、起 dream 与 abort 后租约正常释放。
+
+### 修复：npm 包缺 docs/ 与 CHANGELOG，三份 README 共 36 处相对链接 404（#137）
+
+- npm 包只带 `files` 白名单命中项（外加 npm 自动包含的 package.json / README* / LICENSE / 入口），0.33.6 前 docs/ 与 CHANGELOG.md 都没进包——README 里「全部配置项」「工具参数」「版本兼容范围」等链接点进去全 404，且无任何提示。
+- 采纳报告人方案 B：`files` 补 `docs/**`、`CHANGELOG.md`、`src/i18n/README.md`、`src/prompts/README.md`，链接不用改（仓库与包内路径一致）。包体积 +约 194KB（未压缩），tarball 559KB。
+- 新增 `tests/readme-links.mjs` 锁死两条不变量：README 相对链接目标①仓库里真实存在、②确实在 `npm pack` 产物清单里（判据取真实产物，不手写白名单猜 npm 规则）；已并入 `npm test`。
+
+### 修复：整理轮步数上限误熔断真用户插话后的任务（#138）
+
+- 现象：整理/反思轮跑到一半用户插话接着干活，那批工具步仍被算进「整理轮预算」——第 31 步被塞「立即收尾」、第 37 步直接 `throw` 熔断，用户的活被掐断。
+- 修法（采纳报告人方案）：新增 `turnRealUser` 标记，`source.kind === 'user'` 的消息到达即解除本轮插件轮身份、清步数与熔断闩、`capActive` 追加该标记判定；同轮后续组推进的 marker 不再把用户轮拉回插件轮。marker/打点不刷新活跃度的既有语义不变。`turn/start` 重置该标记。
+- 回归测试 5 例：插话后 40 步不熔断、不注入收尾提醒、租约不被误清、同轮后续 marker 不夺回轮归属。
+
+### 修复：单个工具名撞车不再让整插件 plugin.failed（#141）
+
+- 现象：宿主全局工具层同名即抛（`tool "memory_search" is already registered …`），一个 `register` 抛错就中断整段 apply → `plugin.failed` → 注入/检索/反思/dream 全停摆。报告人环境里 0.33.6 与该组新装插件共存时稳定复现。
+- 修法：工具注册逐个兜住——撞名的那个工具放弃并记清名字（`warn` + 汇总 `error`），其余工具与全部记忆功能照常上线。按「各扫门前雪」原则不为对方插件改名或做跨插件适配；撞名（含本插件被 profile 装了两份）由用户在插件列表里自行解决，但插件不再自伤。
+- 回归测试 3 例：撞名时 apply 不抛、其余工具照常注册、日志点名撞的是哪个工具。
+
+### 修复：历史工作区的 memory.db 常驻句柄，Windows 上项目文件夹删不掉/挪不动（#139）
+
+- 现象（报告人在 17 个工作区的 dsh web 上实测）：主进程长期持有每个历史工作区的 `<ws>/.dsh-meow/memory.db` 句柄直到退出，资源管理器删/改名/移动一律提示「文件夹正在被另一个程序使用」。
+- 根因：`dbCache` 只开不关、`closeAllDbs()` 只在插件 dispose 调；而三条高频路径都会给每个历史工作区开库——① 启动窗口索引扫描（每个 workspace `listWindows()`）；② GUI 每 60 秒轮询 `/meow-memory/dreamed-sessions` 与 `/meow-memory/skip-dreams` 全量快照；③ dream 自动扫描（默认每 15 分钟遍历 windowIndex 全部窗口）。
+- 修法三层：① 上述三条「扫一遍历史工作区」的读路径改用 `withTempDb`（开 → 用 → 关，不进缓存）；② GUI 快照按工作区缓存 60 秒（未命中才开库，读完即关），任何一次状态广播都会失效对应工作区快照——SSE 仍即时，缓存只影响兜底对账的最坏延迟且不会把旧状态盖回客户端；③ 新增空闲库回收：10 分钟没被碰过且**无活跃 dream 租约**的缓存库自动关闭（5 分钟一轮，定时器整体 try/catch + unref，dispose 清理）。
+- 行为边界：真正在用的工作区库照常常驻（热路径不退化）；正在 dream 的工作区永不被回收（心跳/推进需要活连接）；TTL 后的库再被访问时按需重开（状态在文件里，不丢数据）。
+- 回归测试 11 例：空闲回收与句柄释放（文件可改名）、活跃租约保护、快照 60 秒缓存与广播失效、dream 扫描与启动索引扫描都不留常驻句柄。
+
+### 新增：`memory_remember` 的 `replaces`——写入时顺手作废被取代的旧条目（#140）
+
+- 先澄清一个误会（也是报告人的措辞）：`archived` 本身就是失效语义，而且读层三处都只取 `active`——首轮画像/每消息命中（`inject.ts`）、`memory_search` 默认（`listSearchable` = active，+ todo 的 stale）、dream 清单（#134）；归档只翻状态、内容不删，`memory_update({status:'active'})` 一条命令就能恢复，不需要写 SQL。
+- 真正的缺口在**写入侧**：纠正旧结论时没有任何动作替 AI 归档旧条（相似度 <0.8 走新增，旧条目原样 active；≥0.8 才就地合并改正文），全靠 AI 自己记得再调一次 `memory_update`——忘了就变成「库里一条错一条对，都还在用」。
+- 修法（opt-in，不传则行为逐字节不变）：`memory_remember` 新增 `replaces`（旧条目 id 数组或逗号串，命名取大白话「取代了哪几条」而不是 issue 里的 supersedes）。写入成功后这些条目置 `archived` 并追加 editHistory（审计口径与 `memory_update` 一致）；回执回传 `archived`（实际归档的 id）与 `replacesMissing`（找不到 / 短 id 命中多条的 id，**不猜**、原样交回让模型用完整 id 重试）；指向本条自身的 id 忽略。不传 `replaces` 也完全可以：写完用 `memory_update` 归档旧条，prompt 就是这么教的（参数只是省一步的捷径）。
+- 文档同步：`docs/工具参考.md`、`docs/tool-reference.md` 补参数与返回字段，顺带修正「`keywords` 必填」的过期描述（#124/#130 后它早已可选、缺失自动提取）；三语 `prompts/*/tools.md` 新增 3 个键（check-lang 全绿）。
+- 回归测试 8 例：旧条归档/新条不受影响/退出可检索集合/回执渲染/不传时向后兼容/找不到的 id 不猜。
+- 报告人第 3 点（“1~2 位数字关键词被 `sanitizeKeywords` 静默丢弃”）**与 0.33.6 源码不符**：本仓库没有 `sanitizeKeywords`/`BARE_NUM_RE`，写入不做数字关键词净化；1–2 位纯数字只在**每消息命中链路**的准入过滤里被丢掉（#122，读侧），检索与回显均不受影响。已在 issue 回复中说明，不改码。
+
+### 修复：混合标识符关键词（型号7 / X7）永远命中不了（#140 第 3 点，实测确认）
+
+- 报告人说「1~2 位数字关键词被 `sanitizeKeywords` 丢弃」——本仓库没有该函数，写入不做净化（已在 issue 回复澄清）。但顺着他的场景实测发现**真实缺口**：`tokenize('型号7')` = `['型号','7']`，命中链路把「7」当纯数字滤掉、只剩「型号」一个 2 字词，单关键词单 token 过不了「≥2 个关键词命中 / 任一命中 token ≥3 字符」的门槛 → `型号7`、`X7`、`A7` 这类最自然的标识符写法**永远命中不了**。
+- 修法：命中链路增加「标识符整词命中」强信号——关键词含 ASCII 字母或数字（长度 ≥2、非 1~2 位纯数字）且整词出现在用户消息里、命中处左右都不是字母数字 → 放行。纯数字「7」仍拦（会匹配一切）；纯中文关键词仍不走子串匹配（#126 的结论保持，「测试」不会被「压力测试」蹭到）。
+- 回归测试 5 例：型号7 命中 / 7 仍拦 / X7 命中 / X70 不蹭 X7 / 纯中文不被子串蹭。
+
+### 提示词：把「归档」教明白——写替代条目时顺手归档旧条 + archived 可查可恢复（#140 第 1/2 点）
+
+- 反思轮（`reflect.md` 三语）：【一】新增第 4 问（用户口述原句）「你用 memory_remember 新建的记忆，是否可以替代某条旧记忆？如果是，请使用 replaces 参数」；【二】新增第 5 问（本轮新建/更新的记忆是否让某条旧记忆不再成立 → 归档旧条，宁可多搜一次）。
+- 系统手册（`system-guide.md` 三语）：`memory_remember` 说明补同一句教法（替代旧记忆就用 replaces，工具顺手归档；不传就自己 `memory_update` 归档）；`memory_search` 说明补「已归档默认搜不到，翻历史/恢复传 status:'all'」；status 准则把 archived 从「删除」改成「失效：不参与注入与检索、内容保留、可查可恢复」。
+- 工具文案（`tools.md` 三语）：`memory_update.description` 与 `memory_search.param.status` 同步正确语义（原文案把 archived 说成「删除」，是「以为归档就没救了」的根源）。
+- 回归：`check-lang` 三语键集/占位符全绿。
+
 ## v0.33.6 (2026-12-05)
 
 ### 新增：压缩后重注入开关（#127）

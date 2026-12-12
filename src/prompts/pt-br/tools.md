@@ -12,8 +12,11 @@
 - memory_remember.param.importance: Importância (qualquer número, sem limite superior; orientação suave 1-4: 4=linha vermelha fatal / saúde e segurança, 3=enfatizado pelo usuário / aplicável globalmente, 2=uma decisão do usuário ou uma conclusão abstrata, 1=trivialidade).
 - memory_remember.param.corrected: Se isto é algo que o usuário corrigiu (para level=lesson).
 - memory_remember.param.keywords: Palavras-chave que você escolhe (as rodadas de reflection/dream pedem de 8 a 13 palavras de conteúdo; omita e elas são extraídas automaticamente). Deve ser um array JSON (ex. "keywords": ["login", "auth"] — nunca uma lista de itens separados por vírgulas fora do array).
+- memory_remember.param.replaces: Opcional. Quais entradas antigas esta nova substitui (derruba): passe os ids delas (um array, ou o texto dos ids separados por vírgula) — um atalho que economiza um passo: numa escrita bem-sucedida a ferramenta arquiva essas entradas para você (archived: deixam de entrar em injeção e busca; o conteúdo é mantido e pode ser restaurado a qualquer momento) e a resposta lista os ids realmente arquivados. Sem ele, você mesmo arquiva as antigas depois com memory_update. Consulte os ids com memory_search quando não tiver certeza, ou passe o id completo de 36 caracteres; ids inexistentes ou ambíguos nunca são adivinhados — voltam como vieram na resposta.
 - memory_remember.out.keywords: As palavras-chave realmente armazenadas (extraídas automaticamente; após uma mesclagem, o valor mais recente).
 - memory_remember.out.project: O projeto realmente registrado (se houver).
+- memory_remember.out.archived: Ids das entradas antigas marcadas como archived porque esta nova as substituiu (inclui de forma idempotente as que já estavam archived).
+- memory_remember.out.replacesMissing: Entradas em replaces que não foram encontradas ou cujo id curto bateu em várias linhas (não arquivadas — tente de novo com o id completo).
 
 ### memory_search
 
@@ -21,7 +24,7 @@
 - memory_search.param.query: Palavras-chave ou frase de busca (obrigatória, não pode ficar vazia; ex.: "implantação do plugin de memória").
 - memory_search.param.level: Restringe a levels, separados por vírgula: fact/lesson/topic/rules/project/soul/user (padrão fact,lesson,topic,rules).
 - memory_search.param.project: Filtra por nome de projeto (separados por vírgula, semântica OR, ex.: "dsh,femwa"; entradas "global" e sem rótulo são sempre incluídas).
-- memory_search.param.status: Filtra por status (separados por vírgula: active/archived/stale/all; padrão active, em que um todo stale conta como concluído e ainda participa; incluir all = sem filtro).
+- memory_search.param.status: Filtra por status (separados por vírgula: active/archived/stale/all; padrão active, em que um todo stale conta como concluído e ainda participa; incluir all = sem filtro). Entradas arquivadas não aparecem por padrão: passe all ou archived para vasculhar o histórico ou preparar uma restauração; restaurar = voltar o status para active com memory_update.
 - memory_search.param.days: Apenas entradas criadas nos últimos N dias (por tempo de criação).
 - memory_search.param.k: Número máximo de resultados.
 - memory_search.param.content_max: Trunca o content de cada entrada neste comprimento, 0=texto completo.
@@ -48,7 +51,7 @@
 
 ### memory_update
 
-- memory_update.description: Atualiza uma memória (content / importance / status / project / frase de objetivo do topic / keywords, ...). Valores de status: active / stale (finalizado: um todo concluído, um topic que atingiu seu objetivo -> stale significa done) / archived (excluído: entradas desatualizadas, inválidas, duplicadas ou substituídas).
+- memory_update.description: Atualiza uma memória (content / importance / status / project / frase de objetivo do topic / keywords, ...). Valores de status: active / stale (finalizado: um todo concluído, um topic que atingiu seu objetivo -> stale significa done) / archived (invalidado: entradas desatualizadas, inválidas, duplicadas ou substituídas — não entra em injeção nem em busca, mas o conteúdo é mantido; encontre-a com memory_search status:'all' e restaure voltando o status para active aqui).
 - memory_update.param.id: id da memória.
 - memory_update.param.content: Novo content (ao reescrever um topic: causa, percurso, desenvolvimento, resultado, <=180 palavras).
 - memory_update.param.status: Novo status.

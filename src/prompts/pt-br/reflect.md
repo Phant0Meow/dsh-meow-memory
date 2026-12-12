@@ -11,12 +11,14 @@ Reveja seu histórico de conversa.
 - O usuário estabeleceu um princípio de design ou uma regra de comportamento? -> Registre em rules.
 - O usuário disse algo ao explicar o pensamento de design do projeto, o framework ou o raciocínio? -> Preserve as palavras dele, no level certo.
 - Algum fato, conclusão ou decisão importante?
+4. A memória que você acabou de criar com memory_remember substitui uma entrada antiga? Se sim, use o parâmetro replaces (passe o id da entrada antiga; a ferramenta arquiva essa antiga para você). Sem replaces, arquive a entrada antiga você mesmo depois com memory_update. Nunca deixe a antiga e a nova ativas ao mesmo tempo. Se não tiver certeza do id, procure primeiro com memory_search (use status:'all' para alcançar conclusões históricas).
 
 [2] Reveja cada memória injetada neste contexto, pese-a contra seu progresso mais recente e decida: algo precisa de atualização?
 1. Há alguma entrada que você agora tem certeza que está desatualizada (o próprio usuário disse, ou mudou de ideia)? -> Atualize o content dela; não a deixe parada lá.
-2. Você encontrou uma entrada errada, ou que te induziu ativamente ao erro? -> Corrija-a, ou marque-a como archived (que significa excluir);
+2. Você encontrou uma entrada errada, ou que te induziu ativamente ao erro? -> Corrija-a, ou marque-a como archived (invalidada: não entra mais em injeção nem busca, mas o conteúdo é mantido e pode ser restaurado);
 3. Algum todo ou topic foi concluído? -> Marque-os como stale (que significa done);
 4. Alguma entrada foi injetada em um momento completamente irrazoável, sem relação com a tarefa em questão? -> Isso significa que as palavras-chave dela estão erradas; atualize-as;
+5. As memórias que você acabou de escrever ou atualizar tornam alguma entrada antiga inválida? -> Arquive a antiga (mude o status para archived); buscar mais uma vez com memory_search custa menos do que deixar duas entradas contraditórias ativas.
 
 [3] Requisitos gerais ao escrever memórias
 1. As regras para escrever memórias estão no system prompt. Coloque cada memória no level certo e sob o rótulo certo.

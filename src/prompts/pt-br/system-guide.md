@@ -39,6 +39,7 @@ II. As ferramentas de memória que você tem
 1. Adicionar uma nova memória: memory_remember
 - Obrigatórios: content / project / importance. keywords é opcional (extração automática do conteúdo da entrada; quando fornecido, deve ser um array JSON, ex. "keywords": ["login", "auth"] — nunca uma lista de itens separados por vírgulas fora do array).
 - Se ela se sobrepõe muito a uma entrada existente, mescle com update em vez de adicionar uma nova.
+- Quando você cria uma memória com memory_remember e ela substitui (derruba) uma entrada mais antiga, use o parâmetro replaces e passe os ids da entrada antiga — a ferramenta arquiva para você; sem ele, arquive as antigas você mesmo com memory_update. Deixar as duas ativas faz a recuperação entregar duas conclusões opostas.
 - Se uma entrada existente está sobrecarregada e precisa ser dividida, dê memory_remember nas partes.
 
 2. Atualizar uma entrada existente: memory_update
@@ -60,6 +61,7 @@ II. As ferramentas de memória que você tem
 - Top 10 padrão = as 5 primeiras puramente por relevância (nada excluído, incluindo entradas já injetadas/pesquisadas/criadas nesta sessão) + 5 mais que pulam entradas já injetadas/já pesquisadas.
 - Pesquisa fact/lesson/topic/rules por padrão;
 - Você pode restringi-la a um level/project/status (múltipla escolha, separados por vírgula).
+- Entradas arquivadas/concluídas não são pesquisadas por padrão: para vasculhar o histórico, conferir uma conclusão antiga ou preparar uma restauração, passe status:'all' (ou status:'archived'); restaurar = voltar o status para active com memory_update.
 - Você pode restringir por tempo, ex.: days: 30 = apenas entradas criadas nos últimos 30 dias.
 - Top k padrão = 10; k pode ser 1-50.
 
@@ -109,7 +111,7 @@ III. Padrões de escrita (valem tanto para memórias novas quanto atualizadas):
 4. status
 - Memórias novas são active por padrão. memory_update muda o status.
 - stale = finalizado (um todo concluído -> stale significa done);
-- archived = excluído (desatualizado, inválido, duplicado, substituído por uma versão mais nova);
+- archived = invalidado (desatualizado, inválido, duplicado, substituído por uma versão mais nova: não entra em injeção nem em busca, mas o conteúdo é mantido — encontre-o com memory_search status:'all' e restaure voltando o status para active com memory_update);
 - Caso contrário, deixe como active.
 
 5. project

@@ -12,8 +12,11 @@
 - memory_remember.param.importance: 重要性（数字即可，不设上限；软引导 1-4：4=致命红线/健康安全，3=用户强调/全局适用，2=用户决策抽象总结，1=琐碎）。
 - memory_remember.param.corrected: 是否为用户纠正的内容（level=lesson 时）。
 - memory_remember.param.keywords: 手动指定关键词（反思/dream 轮要求提取 8-13 个内容词；不传则自动 bigram 提取）。必须是 JSON 数组（例如 "keywords": ["登录", "鉴权"]）；绝不要写成逗号串或裸列表。
+- memory_remember.param.replaces: 可选。这条新记忆取代（推翻）了哪几条旧记忆：传旧条目的 id（数组，或逗号分隔的 id 文本）——省一步，写入成功后工具会顺手把这些旧条目归档（archived：不再参与注入与检索，内容不删、可随时恢复），回执里列出实际归档的 id。不传就自己写完后用 memory_update 归档旧条。拿不准 id 先 memory_search 查，或用完整 36 位 id；找不到/命中多条的不猜、原样回执。
 - memory_remember.out.keywords: 实际存储的关键词（自动提取；合并后为最新值）。
 - memory_remember.out.project: 实际归属项目（若有）。
+- memory_remember.out.archived: 因为被这条新记忆取代而置为 archived 的旧条目 id（含本来已是 archived 的，幂等）。
+- memory_remember.out.replacesMissing: replaces 里没找到、或短 id 命中多条的条目（未归档，需要改用完整 id 重试）。
 
 ### memory_search
 
@@ -21,7 +24,7 @@
 - memory_search.param.query: 检索关键词/句子（必填，不能为空；例："记忆插件 部署"）。
 - memory_search.param.level: 限定层级，逗号多选：fact/lesson/topic/rules/project/soul/user（默认 fact,lesson,topic,rules）。
 - memory_search.param.project: 按项目名过滤（逗号多选，OR 语义，如 "dsh,femo"；"全局"/未标记条目天然包含）。
-- memory_search.param.status: 按状态过滤（逗号多选：active/archived/stale/all；默认 active，todo 类的 stale 视为已完成参与；含 all=不过滤）。
+- memory_search.param.status: 按状态过滤（逗号多选：active/archived/stale/all；默认 active，todo 类的 stale 视为已完成参与；含 all=不过滤）。已归档条目默认搜不到：翻旧账/查历史结论/准备恢复时传 all 或 archived，恢复用 memory_update 把 status 改回 active。
 - memory_search.param.days: 只看最近 N 天创建的条目（按创建时间）。
 - memory_search.param.k: 返回条数上限。
 - memory_search.param.content_max: 每条内容截断长度，0=全文。
@@ -48,7 +51,7 @@
 
 ### memory_update
 
-- memory_update.description: 更新记忆库中某条记忆（内容/重要性/状态/项目归属/话题目标句/关键词等）。 status 取值：active / stale（完结：todo 完成、话题达成目标 → stale 视为 done）/ archived（删除，过时作废/重复/被替代的条目）。
+- memory_update.description: 更新记忆库中某条记忆（内容/重要性/状态/项目归属/话题目标句/关键词等）。 status 取值：active / stale（完结：todo 完成、话题达成目标 → stale 视为 done）/ archived（失效：过时、作废、重复、被替代的旧版本——不参与注入与检索，但内容保留；memory_search 传 status:'all' 可查到，再用本工具把 status 改回 active 即可恢复）。
 - memory_update.param.id: 记忆 id。
 - memory_update.param.content: 新内容（topic 重写时用：起因经过发展结果 ≤300 字）。
 - memory_update.param.status: 新状态。

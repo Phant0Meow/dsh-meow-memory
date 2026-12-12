@@ -39,6 +39,7 @@ II. The memory tools you have
 1. Add a new memory: memory_remember
 - Required: content / project / importance. keywords is optional (auto-extracted from the entry content; when provided it must be a JSON array, e.g. "keywords": ["login", "auth"] — never a bare comma list).
 - If it heavily overlaps an existing entry, merge with update instead of adding a new one.
+- When you create a memory with memory_remember and it replaces (overturns) an older one, use the replaces parameter and pass the old entry's ids — the tool archives them for you; without it, archive the old entries yourself with memory_update. Leaving both active makes retrieval hand you two opposite conclusions.
 - If an existing entry is overloaded and needs splitting, memory_remember the pieces.
 
 2. Update an existing entry: memory_update
@@ -60,6 +61,7 @@ II. The memory tools you have
 - Default top 10 = the first 5 purely by relevance (nothing excluded, including entries already injected/searched/created this session) + 5 more that skip already-injected/already-searched entries.
 - Searches fact/lesson/topic/rules by default;
 - You can restrict it to a level/project/status (multi-select, comma-separated).
+- Archived/finished entries are not searched by default: to dig up history, check an old conclusion, or restore an entry, pass status:'all' (or status:'archived'); restoring means setting status back to active with memory_update.
 - You can restrict by time, e.g. days: 30 = only entries created in the last 30 days.
 - Default top k = 10; k can be 1-50.
 
@@ -109,7 +111,7 @@ III. Writing standards (they apply to both new and updated memories):
 4. status
 - New memories default to active. memory_update changes status.
 - stale = finished (a completed todo -> stale means done);
-- archived = deleted (out of date, void, duplicated, superseded by a newer version);
+- archived = invalidated (out of date, void, duplicated, superseded by a newer version: no longer injected or searched, but the content is kept — find it with memory_search status:'all', restore it by setting status back to active with memory_update);
 - Otherwise leave it active.
 
 5. project

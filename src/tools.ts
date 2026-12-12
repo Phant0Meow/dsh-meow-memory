@@ -361,6 +361,15 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
           ],
           description: T('memory_remember.param.keywords'),
         },
+        // #140：写入时顺手作废旧条目（「纠正只是又多了一条 active」的机制缺口）。
+        // 形状宽容同 keywords：数组或逗号串都收（模型常写逗号串）。
+        replaces: {
+          anyOf: [
+            { type: 'array', items: { type: 'string' } },
+            { type: 'string' },
+          ],
+          description: T('memory_remember.param.replaces'),
+        },
       },
     },
     output: {
@@ -376,23 +385,29 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
           keywords: { type: 'array', items: { type: 'string' }, description: T('memory_remember.out.keywords') },
           project: { type: 'string', description: T('memory_remember.out.project') },
           dfHint: { type: 'string', description: '高频词提醒（#126 写入侧）：关键词在活跃库中占比过高时的改词建议' },
+          archived: { type: 'array', items: { type: 'string' }, description: T('memory_remember.out.archived') },
+          replacesMissing: { type: 'array', items: { type: 'string' }, description: T('memory_remember.out.replacesMissing') },
         },
       },
       render: (_args, value) => {
-        const v = value as { level?: unknown; merged?: unknown; id?: unknown; keywords?: unknown; project?: unknown; dfHint?: unknown }
+        const v = value as { level?: unknown; merged?: unknown; id?: unknown; keywords?: unknown; project?: unknown; dfHint?: unknown; archived?: unknown; replacesMissing?: unknown }
         const kw = Array.isArray(v.keywords) && v.keywords.length > 0 ? `关键词：${v.keywords.join(' / ')}。` : ''
         const proj = typeof v.project === 'string' ? `项目：${v.project}。` : ''
         const hint = typeof v.dfHint === 'string' ? ` ${v.dfHint}` : ''
+        const arch = Array.isArray(v.archived) && v.archived.length > 0 ? `已归档被取代的记忆：${v.archived.join(' / ')}。` : ''
+        const miss = Array.isArray(v.replacesMissing) && v.replacesMissing.length > 0
+          ? `这些 replaces id 没找到或命中多条（未归档，请用完整 id 重试）：${v.replacesMissing.join(' / ')}。`
+          : ''
         const head = v.merged ? '✅ 已合并到已有条目' : '✅ 记忆已写入'
         return [{
           type: 'text' as const,
-          text: `${head}（${String(v.level ?? 'fact')}${typeof v.id === 'string' ? `，id=${v.id}` : ''}）。${proj}${kw}无需重复调用本工具。${hint}`,
+          text: `${head}（${String(v.level ?? 'fact')}${typeof v.id === 'string' ? `，id=${v.id}` : ''}）。${proj}${kw}无需重复调用本工具。${hint}${arch}${miss}`,
         }]
       },
     },
     async execute(args: unknown, exec: ToolRunContext) {
       refuseOrThrow('write', exec)
-      const parsed = args as { content?: unknown; level?: unknown; project?: unknown; subcategory?: unknown; goal?: unknown; importance?: unknown; corrected?: unknown; keywords?: unknown }
+      const parsed = args as { content?: unknown; level?: unknown; project?: unknown; subcategory?: unknown; goal?: unknown; importance?: unknown; corrected?: unknown; keywords?: unknown; replaces?: unknown }
       const content = typeof parsed.content === 'string' ? parsed.content.trim() : ''
       // 四必填：缺失逐个报错并引导重填（用户拍板 2026-08-19）。
       if (content.length === 0) throw new Error(L('remember.error.content'))
@@ -459,6 +474,37 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
       // 被 dream/用户有意降档的条目，新内容合进去会继承隐藏状态、注入检索都不可见
       // （=新记忆被吞）；想复活归档条目走 memory_update 显式操作。
       const editCtx = editContextOf(exec, workspace, dir)
+      // #140（报告人建议一）：写入时顺手作废旧条目。「纠正只是又多了一条 active，旧条目
+      // 从未终止」的机制缺口不在状态本身（archived 就是失效，读层三处都只取 active），
+      // 而在没有任何动作在纠正时替 AI 归档旧条——全靠它记得再调一次 memory_update。
+      // replaces 把这一步并进写入：id 唯一命中 → 置 archived（走既有 update 审计链，
+      // 内容不删，memory_update({status:'active'}) 可恢复）；找不到/命中多条 → 不猜，
+      // 原名回执让模型用完整 id 重试。
+      const replacesRaw = normalizeKeywords(parsed.replaces)
+      const applyReplaces = (selfId: string): { archived: string[]; replacesMissing: string[] } => {
+        const archived: string[] = []
+        const replacesMissing: string[] = []
+        for (const token of replacesRaw) {
+          const matches = db.findByIdAll(token)
+          if (matches.length !== 1) {
+            replacesMissing.push(token) // 0 条=没找到；>1 条=短 id 歧义（#62/#123 不猜）
+            continue
+          }
+          const target = matches[0]
+          if (target.row.id === selfId) continue // 指向刚写入/刚合并的这条：无意义
+          if (target.row.status === 'archived') {
+            archived.push(target.row.id) // 幂等：已是 archived
+            continue
+          }
+          const ok = db.update(target.level, target.row.id, {
+            status: 'archived',
+            ...(editCtx ? { editHistory: appendEditEvent(target.row.editHistory_infoFrom, editEventOf(editCtx, 'remember')) } : {}),
+          })
+          if (ok) archived.push(target.row.id)
+          else replacesMissing.push(token)
+        }
+        return { archived, replacesMissing }
+      }
       const existing = db.list(level, { status: 'active' })
       let merged: MemoryRow | undefined
       for (const r of existing) {
@@ -492,6 +538,7 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
           keywords: after?.keywords ?? merged.keywords,
           ...(dfHint ? { dfHint } : {}),
           ...(after?.project ? { project: after.project } : {}),
+          ...(replacesRaw.length > 0 ? applyReplaces(merged.id) : {}),
         }
       }
 
@@ -518,6 +565,7 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
         keywords: row.keywords,
         ...(dfHint ? { dfHint } : {}),
         ...(row.project ? { project: row.project } : {}),
+        ...(replacesRaw.length > 0 ? applyReplaces(row.id) : {}),
       }
     },
     presentCall(args: unknown): { card: 'generic'; title: string; kind: 'write' } {

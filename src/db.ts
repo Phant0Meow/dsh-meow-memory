@@ -301,6 +301,20 @@ export class MemoryDb {
         this.db.exec(`UPDATE ${level} SET updated_at = MAX(COALESCE(updated_at, 0), COALESCE(dream_at, 0)) WHERE dream_at IS NOT NULL`)
         this.db.exec(`ALTER TABLE ${level} DROP COLUMN dream_at`)
       }
+      // 时间戳规范化（#135）：历史上库里混进过文本时间戳。已知来源是上面那条
+      // dream_at 合并——SQLite 的类型序 TEXT > INTEGER，MAX() 遇到文本会把文本原样
+      // 写回 updated_at；另外外部导入/手工改库也可能带进来。文本时间戳会让
+      // new Date(x).toISOString() 抛 RangeError，把 dream 建消息整条链路带崩。
+      // 按 UTC（SQLite strftime 的默认口径，与插件写库一致）解析成毫秒；解析不了
+      // 的退回 created_at，再不行归 0（保持「有值且是数字」这一不变量）。
+      this.db.exec(
+        `UPDATE ${level} SET updated_at = CAST(strftime('%s', updated_at) AS INTEGER) * 1000
+         WHERE typeof(updated_at) = 'text' AND strftime('%s', updated_at) IS NOT NULL`,
+      )
+      this.db.exec(
+        `UPDATE ${level} SET updated_at = CASE WHEN typeof(created_at) = 'integer' THEN created_at ELSE 0 END
+         WHERE typeof(updated_at) = 'text'`,
+      )
       if (level === 'project' && !cols.has('subcategory')) {
         this.db.exec('ALTER TABLE project ADD COLUMN subcategory TEXT')
       }
@@ -332,6 +346,16 @@ export class MemoryDb {
       ['dream_T', 'INTEGER'],
     ] as const) {
       if (!wCols.has(col)) this.db.exec(`ALTER TABLE windows ADD COLUMN ${col} ${ddl}`)
+    }
+    // 时间戳规范化（#135）：windows 的 last_event_time/last_dream_time 是 dream 的
+    // 时间来源 T，文本值会让 T 一路变成 NaN。口径同记忆表：先按 UTC 解析成毫秒，
+    // 解析不了的置 NULL（视为「没有记录」，比留个假值诚实，代码里本就按空值兜底）。
+    for (const col of ['last_event_time', 'last_dream_time'] as const) {
+      this.db.exec(
+        `UPDATE windows SET ${col} = CAST(strftime('%s', ${col}) AS INTEGER) * 1000
+         WHERE typeof(${col}) = 'text' AND strftime('%s', ${col}) IS NOT NULL`,
+      )
+      this.db.exec(`UPDATE windows SET ${col} = NULL WHERE typeof(${col}) = 'text'`)
     }
     if (wCols.has('dream_pending')) {
       this.db.exec(`UPDATE windows SET dream_owner = 'legacy-pending', dream_started_at = 0, dream_progress_at = 0, dream_group_idx = 0, dream_T = last_event_time WHERE dream_pending = 1 AND dream_owner IS NULL`)
@@ -713,6 +737,15 @@ export class MemoryDb {
     }
   }
 
+  /** 本库是否有活跃 dream 租约（任意窗口）。#139 关库前的保护判据：正在 dream 的
+   *  工作区不能因为「10 分钟没被碰」就被关掉（心跳/推进要靠它）。 */
+  hasActiveDreamLease(leaseMs: number, now = Date.now()): boolean {
+    const row = this.p(
+      'SELECT COUNT(*) AS n FROM windows WHERE dream_owner IS NOT NULL AND COALESCE(dream_progress_at, 0) > ?',
+    ).get(now - leaseMs) as { n: number }
+    return row.n > 0
+  }
+
   /** CAS 推进租约：group_idx +1 并刷新心跳。多实例同收 turn-stopping 时只有一个成功。 */
   advanceDreamLease(sessionId: string, fromIdx: number, leaseMs: number): boolean {
     const now = Date.now()
@@ -871,27 +904,80 @@ export class MemoryDb {
 
 // ── 按工作区缓存（插件无全局 cwd；DB 按会话 cwd 懒打开） ─────────────────────
 
-const dbCache = new Map<string, MemoryDb>()
+interface CachedDb { db: MemoryDb; lastUsed: number }
+const dbCache = new Map<string, CachedDb>()
+
+/** 缓存库空闲多久后关掉（#139：默认 10 分钟；调用方也可传别的 TTL）。 */
+export const DB_IDLE_TTL_MS = 10 * 60_000
 
 /** 取工作区 DB（缓存复用）。workspace = 项目根（cwd）。 */
 export function getDb(workspace: string, dir = '.dsh-meow'): MemoryDb {
   const key = `${workspace}\u0000${dir}`
-  let db = dbCache.get(key)
-  if (!db) {
-    const path = memoryDbPath(workspace, dir)
-    // 信任门（#64）：memory.db 不存在 = 即将由本插件创建的空库。当时 .dsh-meow
-    // 目录为空/不存在 → 登记为「本机创建」（信任）；目录已有预置文件（PROJECT.md /
-    // sessions/ / memory.db.bak 等）→ 不登记，保持未信任等 /meow-trust。
-    const creating = !existsSync(path)
-    db = new MemoryDb(path)
-    if (creating) registerCreatedWorkspace(workspace, dir)
-    dbCache.set(key, db)
+  const hit = dbCache.get(key)
+  if (hit !== undefined) {
+    hit.lastUsed = Date.now()
+    return hit.db
   }
+  const path = memoryDbPath(workspace, dir)
+  // 信任门（#64）：memory.db 不存在 = 即将由本插件创建的空库。当时 .dsh-meow
+  // 目录为空/不存在 → 登记为「本机创建」（信任）；目录已有预置文件（PROJECT.md /
+  // sessions/ / memory.db.bak 等）→ 不登记，保持未信任等 /meow-trust。
+  const creating = !existsSync(path)
+  const db = new MemoryDb(path)
+  if (creating) registerCreatedWorkspace(workspace, dir)
+  dbCache.set(key, { db, lastUsed: Date.now() })
   return db
 }
 
+/**
+ * 一次性读：开 → 用 → 关，不进缓存（#139）。给「扫一遍历史工作区」的低频路径用
+ * （启动窗口索引恢复、dream 扫描、GUI 状态快照缓存未命中等）——这些路径不该让
+ * 每个历史工作区的库在 Windows 上常驻句柄（常驻句柄 = 项目文件夹删不掉/挪不动）。
+ * 只在库文件已存在时调用；不负责建库/信任登记。
+ */
+export function withTempDb<T>(workspace: string, dir: string, fn: (db: MemoryDb) => T): T {
+  const db = new MemoryDb(memoryDbPath(workspace, dir))
+  try {
+    return fn(db)
+  } finally {
+    try {
+      db.close()
+    } catch {
+      /* 关闭失败不阻塞调用方 */
+    }
+  }
+}
+
+/** 当前缓存里的库数量（诊断/测试用）。 */
+export function openDbCount(): number {
+  return dbCache.size
+}
+
+/**
+ * 关掉空闲超时的缓存库（#139）。判据三条同时满足才关：
+ * ① 距上次使用超过 ttlMs；② 该库里没有活跃 dream 租约（有租约的窗口可能正要收尾，
+ * 关掉会让心跳/推进落空）；③ 关闭本身不抛（抛了就当它还在，交给下一轮）。
+ * 返回关掉的库数。调用方应把它放进定时器里 try/catch 包住（定时器里未捕获异常会
+ * 把宿主进程带走）。
+ */
+export function sweepIdleDbs(ttlMs = DB_IDLE_TTL_MS, leaseMs = 0, now = Date.now()): number {
+  let closed = 0
+  for (const [key, entry] of [...dbCache]) {
+    if (now - entry.lastUsed <= ttlMs) continue
+    try {
+      if (leaseMs > 0 && entry.db.hasActiveDreamLease(leaseMs, now)) continue
+      entry.db.close()
+      dbCache.delete(key)
+      closed++
+    } catch {
+      /* 关闭失败：保留在缓存里，下一轮再试 */
+    }
+  }
+  return closed
+}
+
 export function closeAllDbs(): void {
-  for (const db of dbCache.values()) db.close()
+  for (const { db } of dbCache.values()) db.close()
   dbCache.clear()
 }
 
