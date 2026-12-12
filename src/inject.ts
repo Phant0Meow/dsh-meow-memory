@@ -444,8 +444,8 @@ function buildProjectSection(db: MemoryDb, workspace: string, project: string, d
     '',
     '——',
     '说明：此处只提供 active 的记忆。',
-    `如果你想看非 active 条目（archived=删除 / stale=完结），或某条记忆的具体时间戳（记忆时间戳=该窗口 dream 封存时刻）、记忆来源（source_session）、重要性、关键词等元数据，可以直接去搜记忆库 SQLite：${dbPath}`,
-    '（库内结构：七层表 soul/user/project/fact/lesson/topic/rules，字段含 id/title/content/importance/keywords/status/corrected/project/subcategory/goal/source_session/created_at/updated_at（记忆时间戳=最后更新时间）/last_accessed_at/editHistory_infoFrom；另有 dream_log 整理留痕表、windows 窗口时间表；也可按 id 用 memory_read 看单条完整元数据）',
+    `如果你想看非 active 条目（archived=删除 / stale=完结），或某条记忆的具体时间戳（记忆时间戳=最后更新时间）、记忆来源（source_session）、重要性、关键词等元数据，可以直接去搜记忆库 SQLite：${dbPath}`,
+    '（库内结构：七层表 soul/user/project/fact/lesson/topic/rules，字段含 id/title/content/importance/keywords/status/corrected/project/subcategory/goal/source_session/created_at/updated_at（记忆时间戳=最后更新时间：内容最后一次被改写）/last_verified_at（上次确认：整理复查认为仍然正确的时刻，null=从未复查）/last_accessed_at/editHistory_infoFrom；另有 dream_log 整理留痕表、windows 窗口时间表；也可按 id 用 memory_read 看单条完整元数据）',
     'editHistory_infoFrom = 编辑史：每次编辑追加一条事件（分号分隔），格式「场景-动作-会话短id-turn(n)」或「场景-动作-会话短id-turnRange(a,b)」。场景 jot=随手记/reflect=反思/dream=整理；动作 remember=memory_remember 写入（新建或合并）/update=memory_update 改字段/archive=归档/stale=完结。turn(n)=第 n 轮随手写下、出处即该轮；turnRange(a,b)=第 b 轮（反思/dream 处理轮）整理了素材第 a 到 b-1 轮（含头不含尾，b 本身不是素材）。会话短 id=会话 id 剥 "session-" 前缀取前 8 位。',
     `如果你想了解未被记录的更多细节，可以直接去搜会话历史目录（dsh 的 session 日志，位置由 DSH_HOME 决定，默认 ~/.dsh/sessions，喵版为 dsh-home/sessions），按会话 id 查原始记录。`,
   ].join('\n')
@@ -588,7 +588,7 @@ function hitQuery(
     // 匹配面 = 条目关键词（LLM 提取或自动 bigram；无关键词的旧条目回退内容前 100 字）。
     content: d.keywords.length > 0 ? d.keywords.join(' ') : d.content.slice(0, 100),
   }))
-  // 命中专用打分：交集×覆盖率×艾宾浩斯(updated_at)×importance×title 加成（艾宾浩斯开着）。
+  // 命中专用打分：交集×覆盖率×艾宾浩斯(最后使用时间)×importance×title 加成（艾宾浩斯开着）。
   const hits = keywordHitScore(query, docs, { k: o.hitTopK, stopwords: o.hitStopwords })
   const byId = new Map(hitRows.map((r) => [r.id, r]))
   // 展示/注入用原文 content（docs 的 content 只是 keywords 匹配面，不能当正文）。

@@ -11,9 +11,10 @@
  *   （本窗口涉及具体项目时追加：调 memory_project 复查并精简成新的项目长期记忆，
  *   被取代的旧条目归档）；轮数动态，消息显示"第 N/M 组"；③ 记忆范围=本窗口
  *   建立的 ∪ 本窗口提取过的（sessions/<id>.json 的 injected+searched）；④ 条目展示
- *   绝对时间戳（最后更新时间）；组内排序 project → level → 创建时间不变。
- * - T = dream 开始前窗口最后一轮正常对话时间（先记死）；收尾时该窗口所有条目
- *   updated_at = T（"记忆时间戳"=最后更新时间），windows 表 last_dream_time = T。
+ *   两个时间戳（最后更新/上次确认）；组内排序 project → level → 创建时间不变。
+ * - T = dream 开始前窗口最后一轮正常对话时间（先记死）；收尾时把**本轮实际复查过的
+ *   条目**的 last_verified_at 写成 T（"上次确认"=整理复查认为仍然正确），updated_at
+ *   不再被 dream 碰（v0.34.0：它只随内容改写前进），windows 表 last_dream_time = 收尾时刻。
  * - 判定：窗口最后事件时间 > 24h 前 且 > 上次 dream 时间 → 需要 dream。
  * - 触发（用户拍板 2026-08-19）：窗口空闲 ≥ idleMinutes（默认 3 小时）即允许触发，
  *   替代原夜间窗口（00:00–07:00）；但当前时间处于峰时抑制时段（北京时间
@@ -120,10 +121,12 @@ function groupByProject(rows: MemoryRow[]): DreamGroup[] {
  *  第 2 轮=topic 记忆**默认触发**（用户拍板 2026-08-19：空也发——AI 回顾对话历史，
  *  可能有新 topic 要创建）；第 3 轮=项目总结（用户拍板 2026-08-22，本窗口涉及具体项目
  *  时追加——调 memory_project 复查并精简成新的项目长期记忆，被取代的旧条目归档）。
- *  rules 防 churn（测评 2026-08-25）：updated_at 距今超 rulesReviewDays 天的稳定
+ *  rules 防 churn（测评 2026-08-25）：**内容**超过 rulesReviewDays 天没改过的稳定
  *  准则不进第 1 轮清单（0=不过滤）——每轮重审是低价值劳动且易诱发无意义 update；
  *  全局高 importance rules 每会话首轮都在注入，真矛盾会被当场 update、updated_at
- *  刷新后自动回到审查队列。 */
+ *  刷新后自动回到审查队列。
+ *  v0.34.0 起用 updated_at（只随内容改写前进）判"稳定"是对的；刻意**不用**
+ *  last_verified_at——dream 自己每轮都在刷它，拿它当判据等于永远不触发，churn 防线失效。 */
 export function collectDreamRounds(
   db: ReturnType<typeof getDb>,
   sessionId: string,
@@ -164,15 +167,18 @@ export function collectDreamRounds(
   return rounds
 }
 
-/** 单条目展示行（原文视图）：元数据头 + 完整 id + 绝对时间戳 + 关键词行。
- *  关键词标签文案由调用方传入（labels.md：dream.row.keywordsLabel / dream.row.none）。 */
-function formatRow(r: MemoryRow, kwLabel: string, noneLabel: string): string {
+/** 单条目展示行（原文视图）：元数据头 + 完整 id + 两个时间戳 + 关键词行。
+ *  「最后更新」=内容最后一次被改写；「上次确认」=上一次整理复查认为仍然正确。
+ *  文案由调用方传入（labels.md：dream.row.*）。 */
+function formatRow(r: MemoryRow, kwLabel: string, noneLabel: string, lbl: (key: string, params?: Record<string, string>) => string): string {
   const head = r.content.replace(/\s+/g, ' ').trim()
   const meta = [r.level]
   if (r.level === 'project' && r.subcategory) meta.push(r.subcategory)
   if (r.title) meta.push(`《${r.title}》`)
   if (r.status !== 'active') meta.push(r.status)
-  meta.push(`${r.id} ${formatTime(r.updated_at)}`) // 完整 id + 绝对时间戳（最后更新时间）
+  const times = [r.id, lbl('dream.row.updated', { time: formatTime(r.updated_at) })]
+  if (r.last_verified_at) times.push(lbl('dream.row.verified', { time: formatTime(r.last_verified_at) }))
+  meta.push(times.join(' '))
   // 关键词行：AI 要核查/重写关键词（判断 6），必须先把现有关键词给它看。
   const kw = (r.keywords ?? []).filter((k) => typeof k === 'string' && k.length > 0)
   const kwLine = kw.length > 0 ? kw.join(', ') : noneLabel
@@ -216,7 +222,7 @@ export function buildDreamMessage(
     const groupsText = round.groups
       .map((g) => {
         const name = g.name === '' ? lbl('dream.groupUnlabeled') : g.name
-        return `${lbl('dream.groupHeader', { name })}\n${g.rows.map((r) => formatRow(r, kwLabel, noneLabel)).join('\n')}`
+        return `${lbl('dream.groupHeader', { name })}\n${g.rows.map((r) => formatRow(r, kwLabel, noneLabel, lbl)).join('\n')}`
       })
       .join('\n\n')
     // 列表块：有组 = 空行+组文本（组间空行）；空轮（topic 默认触发）= 换行+提示（对应指导 2）。
@@ -520,19 +526,50 @@ export function advanceDream(agent: unknown, dir = '.dsh-meow', onDreamState?: D
   finalizeDream(db, sessionId, ws, dir, lease.T, 'done', rounds.length, onDreamState)
 }
 
-/** 收尾：封存全部条目（updated_at=T）+ 清租约 + 记 last_dream_time。失败不阻塞（日志兜底）。 */
+/** 本轮实际复查过的条目 = start 时快照的轮次计划里、**已经发出去的轮次**的条目清单。
+ *  收尾时用它打「上次确认」时间戳：AI 在那一轮里真的见过这些条目、有义务检查并改正。
+ *  project-summary 轮没有条目清单（AI 自己去调 memory_project），故不在此列——那轮
+ *  改过的条目会因为内容改写自动拿到新的 updated_at，不需要"确认"来背书。
+ *  快照缺失（升级瞬间在途 / meta 丢失）退回「本窗口建立的条目」，与旧版口径一致。 */
+function reviewedTargets(db: ReturnType<typeof getDb>, sessionId: string, groupsCount: number): Array<{ level: Level; id: string }> {
+  const raw = db.getDreamMeta(`dreamplan:${sessionId}`)
+  if (raw === undefined) return db.idsBySession(sessionId)
+  try {
+    const rounds = JSON.parse(raw) as DreamRound[]
+    const sent = rounds.slice(0, Math.max(1, groupsCount))
+    const seen = new Set<string>()
+    const out: Array<{ level: Level; id: string }> = []
+    for (const round of sent) {
+      for (const g of round.groups ?? []) {
+        for (const r of g.rows ?? []) {
+          if (typeof r?.id !== 'string' || typeof r?.level !== 'string' || seen.has(r.id)) continue
+          seen.add(r.id)
+          out.push({ level: r.level, id: r.id })
+        }
+      }
+    }
+    return out.length > 0 ? out : db.idsBySession(sessionId)
+  } catch {
+    return db.idsBySession(sessionId)
+  }
+}
+
+/** 收尾：正常跑完（done）才给本轮复查过的条目打「上次确认」时间戳，然后清租约 + 记
+ *  last_dream_time。用户中止（aborted）不算复查完成，不盖章——宁可让它们下次重新
+ *  被复查，也不要声称"检查过、认为是对的"。失败不阻塞（日志兜底）。
+ *  注意 updated_at 不再被 dream 碰——它只随内容改写前进。 */
 function finalizeDream(db: ReturnType<typeof getDb>, sessionId: string, workspace: string, dir: string, T: number, reason: 'done' | 'aborted', groupsCount: number, onDreamState?: DreamStateCallback): void {
   stopDreamHeartbeat(sessionId) // 租约即清，心跳立刻退役（不等下一个 60s tick 自愈）
   try {
-    const stamped = db.stampDream(sessionId, T)
+    const verified = reason === 'done' ? db.stampVerified(reviewedTargets(db, sessionId, groupsCount), T) : 0
     db.finishDream(sessionId, Date.now())
     db.logDream(
-      `window dream ${reason}: ${shortSessionId(sessionId)} groups=${groupsCount} stamped=${stamped} T=${new Date(T).toISOString()}`,
+      `window dream ${reason}: ${shortSessionId(sessionId)} groups=${groupsCount} verified=${verified} T=${new Date(T).toISOString()}`,
       // #108：changes 落真实计数（此前两处调用硬编码 {before:undefined,after:undefined}
-      // → JSON {}，查库的人会误读成"什么都没改"）。stamped=本轮封存/完结条目数。
-      { stamped, groups: groupsCount },
+      // → JSON {}，查库的人会误读成"什么都没改"）。verified=本轮打上「上次确认」的条目数。
+      { verified, groups: groupsCount },
     )
-    dreamLog(workspace, dir, `dream ${reason} session=${shortSessionId(sessionId)} groups=${groupsCount} stamped=${stamped}`)
+    dreamLog(workspace, dir, `dream ${reason} session=${shortSessionId(sessionId)} groups=${groupsCount} verified=${verified}`)
     onDreamState?.(sessionId, 'dreamed')
   } catch (e) {
     dreamLog(workspace, dir, `dream ${reason} finish error: ${String(e)}`)
@@ -674,14 +711,14 @@ export function dreamCommandDefinition(ctx: Context, dir = '.dsh-meow', onDreamS
 }
 
 /** 补收尾被打断的 dream（start 过但没 done：进程重启/热重载/跨进程打断）。
- *  有进展（group_idx>0，前序组成果已落库）：照旧视为已完成——封存该窗口条目 +
- *  清 pending + 记 last_dream_time——不再重复 start。
+ *  有进展（group_idx>0，前序组成果已落库）：照旧收尾——清 pending + 记 last_dream_time
+ *  ——不再重复 start；**但不写「上次确认」**：中断的轮没跑完，不能声称条目被检查过。
  *  零进展（group_idx=0，一组都没推进——#36 的装配失败轮即此）：封存会让整窗记忆
  *  静默消失且永不重试。改为记失败计数后释放（下个检查周期自动重试；重试对新写入
  *  条目幂等——dedup 合并兜底）；连续失败达 DREAM_MAX_ATTEMPTS 才封存止损（warn
  *  留痕，不再无声）。
- *  @returns 封存（stamped）的条目数（释放路径返回 0；调用方如需区分「封存」与
- *  「释放」，看 windows.last_dream_time 是否被置上）。 */
+ *  @returns 恒为 0（历史返回值是"打上确认的条目数"；现在中断收尾不再盖章。调用方如需
+ *  区分「封存」与「释放」，看 windows.last_dream_time 是否被置上）。 */
 export function recoverInterruptedDream(db: ReturnType<typeof getDb>, sessionId: string, workspace: string, dir = '.dsh-meow'): number {
   const lease = db.getDreamLease(sessionId)
   const w = db.getWindow(sessionId)
@@ -697,14 +734,14 @@ export function recoverInterruptedDream(db: ReturnType<typeof getDb>, sessionId:
     dreamLog(workspace, dir, `dream recovered zero-progress session=${shortSessionId(sessionId)} fails=${fails} -> sealed (cap reached)`)
     console.warn(`[meow-memory] dream 连续失败 ${fails} 次后中断（窗口 ${shortSessionId(sessionId)}），按封存收尾不再自动重试；该窗口正常对话产生新活动后可重新自动整理，或手动 /dream`)
   }
-  const stamped = db.stampDream(sessionId, T)
+  // 中断/失败收尾 ≠ 复查完成：不写「上次确认」，让这些条目下次整理继续被复查。
   db.finishDream(sessionId, Date.now())
   db.logDream(
-    `window dream recovered (interrupted): ${shortSessionId(sessionId)} stamped=${stamped} T=${new Date(T).toISOString()}`,
-    { stamped }, // #108：changes 落真实计数，不再硬编码空对象
+    `window dream recovered (interrupted): ${shortSessionId(sessionId)} T=${new Date(T).toISOString()}`,
+    { verified: 0 }, // 中断收尾没跑完，没有条目可以声称"检查过、还是对的"
   )
-  dreamLog(workspace, dir, `dream recovered session=${shortSessionId(sessionId)} stamped=${stamped}`)
-  return stamped
+  dreamLog(workspace, dir, `dream recovered session=${shortSessionId(sessionId)} no-verified (review not completed)`)
+  return 0
 }
 
 /** dream 轮以 turn/end error 收尾的即时处理（issue #36 建议二；session/event 订阅侧调用）。
@@ -722,9 +759,9 @@ export function handleMemoryTurnFailure(db: ReturnType<typeof getDb>, sessionId:
   if (lease === null) return 'none'
   const fails = db.recordDreamFailure(sessionId, lease.T)
   if (fails >= DREAM_MAX_ATTEMPTS) {
-    const stamped = db.stampDream(sessionId, lease.T)
+    // 失败封存 ≠ 复查完成：不写「上次确认」，只清租约、记 last_dream_time 止损。
     db.finishDream(sessionId, Date.now())
-    dreamLog(workspace, dir, `dream turn-failed cap sid=${shortSessionId(sessionId)} fails=${fails} -> sealed (stamped=${stamped})`)
+    dreamLog(workspace, dir, `dream turn-failed cap sid=${shortSessionId(sessionId)} fails=${fails} -> sealed (review not completed, no verified stamp)`)
     console.warn(`[meow-memory] dream 轮连续失败 ${fails} 次（窗口 ${shortSessionId(sessionId)}），已封存不再自动重试；详见 dream-debug.log`)
     return 'sealed'
   }
@@ -747,7 +784,7 @@ export interface DreamConfig {
   suppressLeadMinutes: number
   /** 抑制时段按此时区计算（默认 Asia/Shanghai——用户系统是美区时间，系统时区会算错）。 */
   timeZone: string
-  /** rules 防 churn：updated_at 距今超该天数的稳定准则不进 dream 第 1 轮清单（0=不过滤，默认 2）。 */
+  /** rules 防 churn：内容超过该天数没改过的稳定准则不进 dream 第 1 轮清单（0=不过滤，默认 2）。 */
   rulesReviewDays: number
 }
 

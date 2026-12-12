@@ -18,7 +18,7 @@ Reveja seu histórico de conversa.
 2. Você encontrou uma entrada errada, ou que te induziu ativamente ao erro? -> Corrija-a, ou marque-a como archived (invalidada: não entra mais em injeção nem busca, mas o conteúdo é mantido e pode ser restaurado);
 3. Algum todo ou topic foi concluído? -> Marque-os como stale (que significa done);
 4. Alguma entrada foi injetada em um momento completamente irrazoável, sem relação com a tarefa em questão? -> Isso significa que as palavras-chave dela estão erradas; atualize-as;
-5. As memórias que você acabou de escrever ou atualizar tornam alguma entrada antiga inválida? -> Arquive a antiga (mude o status para archived); buscar mais uma vez com memory_search custa menos do que deixar duas entradas contraditórias ativas.
+5. As memórias que você acabou de escrever ou atualizar tornam alguma entrada antiga inválida? -> Arquive a antiga (mude o status para archived); buscar mais uma vez com memory_search custa menos do que deixar duas entradas contraditórias ativas. Se as duas apenas parecem se contradizer e você não consegue dizer qual está certa, não arquive nenhuma — levante isso no resumo e pergunte ao usuário.
 6. Confira a importance das entradas: em geral evite 3 e acima (3+ não entra em decaimento temporal, então uma marca inflada a fixa no topo para sempre). Só algo extremamente importante — segurança, privacidade, perda patrimonial, um problema muito sério — merece 3+; se encontrar uma entrada não crítica marcada por engano como 3 ou mais, volte para 2.
 
 [3] Requisitos gerais ao escrever memórias

@@ -33,7 +33,7 @@
 - memory_search.out.hits.id: Full memory id (pass it to memory_read/memory_update/memory_find_similar).
 - memory_search.out.hits.keywords: The entry's keywords (extracted by an LLM or automatically).
 - memory_search.out.hits.project: Project the entry belongs to; ""=unlabeled; globally applicable entries read "global".
-- memory_search.out.hits.updated_at: Memory timestamp (last update, in milliseconds).
+- memory_search.out.hits.updated_at: Memory timestamp (last update: when the content was last changed; being re-checked during consolidation does not count; in milliseconds).
 - memory_search.out.hits.explain: Raw BM25 keyword score (importance/recencyWeight/status are returned alongside in the same object).
 
 ### memory_find_similar

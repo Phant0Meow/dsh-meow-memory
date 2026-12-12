@@ -27,6 +27,8 @@
 - dream.groupUnlabeled: sem projeto - informação global, ou faltando o rótulo de projeto
 - dream.row.keywordsLabel: keywords:
 - dream.row.none: (nenhuma)
+- dream.row.updated: atualizada {time}
+- dream.row.verified: confirmada {time}
 - dream.topic.empty: (ainda não há memórias de topic neste grupo — reveja a conversa e, se houver um novo topic, crie-o seguindo a diretriz 2 abaixo)
 - project.unlabeled: sem rótulo
 - project.header: [project: {name}]

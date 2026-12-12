@@ -29,7 +29,7 @@ I. O que o armazenamento de memória contém
 - As memórias injetadas são apenas para referência:
    Elas podem ser ou não relevantes para a tarefa em questão — se uma injeção não tiver nada a ver com o assunto atual, suas palavras-chave geralmente estão erradas, então atualize-as.
    Elas podem estar corretas, obsoletas ou simplesmente erradas — se você encontrar uma entrada incompleta, que contradiz a realidade ou desatualizada, atualize-a.
-- As memórias são ordenadas pelo timestamp de "última atualização". Em conflito, a mais nova vence; as mais antigas ainda podem ser lidas como histórico.
+- As memórias são ordenadas pelo timestamp de "última atualização". Quando duas entradas se contradizem, o timestamp é só uma pista — descubra qual está desatualizada, pergunte ao usuário se não conseguir, e não presuma que a mais nova está certa. (O timestamp `updated_at` só é atualizado quando o conteúdo muda.)
 
 
 II. As ferramentas de memória que você tem

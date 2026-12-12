@@ -725,9 +725,9 @@ function searchTool(dir: string): ToolDefinition {
       const hits = [...blind, ...fresh]
       for (const h of hits) db.bumpHit(h.level as Level, h.id)
       markSearched(workspace, sessionId ?? 'unknown', hits.map((h) => h.id), dir)
-      // 按记忆时间戳（updated_at）重排：旧→新；null 视为最旧（从未封存/更新）。
+      // 按记忆时间戳（updated_at=最后更新时间）重排：旧→新；null 视为最旧（从未更新过）。
       const reordered = [...hits].sort((a, b) => (a.updated_at ?? 0) - (b.updated_at ?? 0))
-      const BASE_NOTE = '如果冲突，以最新的为准。时间戳较旧的条目可作为事情发展过程的参考。如果你确实需要更多细节，可以直接去聊天记录里搜索相关关键词。'
+      const BASE_NOTE = '如果两条冲突：先判断哪条已过时（时间只作参考，别默认新的就对）；判断不了就把两条都摆出来问用户。时间戳较旧的条目可作为事情发展过程的参考。如果你确实需要更多细节，可以直接去聊天记录里搜索相关关键词。'
       // 零命中 + 未显式传 level（#79 顺带）：默认范围不含 soul/user（它们每会话首轮
       // 全量注入、不参与关键词检索）——现场极易误判成"库是空的"，补一句排查指引。
       const explicitLevels = typeof parsed.level === 'string' && parsed.level.trim().length > 0
@@ -914,6 +914,7 @@ function readTool(dir: string): ToolDefinition {
           corrected: { type: 'boolean' },
           created_at: { type: 'number' },
           updated_at: { type: 'number' },
+          last_verified_at: { type: 'number' },
           editHistory_infoFrom: { type: 'string' },
         },
       },
@@ -971,6 +972,7 @@ function readTool(dir: string): ToolDefinition {
         corrected: row.corrected === 1,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        ...(row.last_verified_at ? { last_verified_at: row.last_verified_at } : {}),
         ...(row.editHistory_infoFrom ? { editHistory_infoFrom: row.editHistory_infoFrom } : {}),
       }
     },
@@ -1066,7 +1068,8 @@ function updateTool(dir: string, privacy: boolean): ToolDefinition {
         const action = patch.status === 'archived' ? 'archive' : patch.status === 'stale' ? 'stale' : 'update'
         patch.editHistory = appendEditEvent(found.row.editHistory_infoFrom, editEventOf(editCtx, action))
       }
-      // 记忆时间戳 = 最后更新时间：db.update 内部自动刷新 updated_at（任何 update 都刷新）。
+      // 记忆时间戳 = 最后更新时间：db.update 内部只在**内容**（正文/标题/目标句/状态）
+      // 变了才刷新 updated_at；只改关键词/重要度/归属等检索属性不刷新（v0.34.0 用户拍板）。
       // patch 为空（如只想传 keywords:[] 表达"不更新"）→ 视为调用成功、无字段变化。
       const ok = Object.keys(patch).length > 0 ? db.update(found.level, found.row.id, patch) : true
       // 写痕迹（v0.23.0）：实际落库（patch 非空且 update 成功）才记——空 patch 无字段变化不算写。

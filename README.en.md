@@ -15,7 +15,7 @@ Version and dsh compatibility: see [CHANGELOG.md](CHANGELOG.md)
 - **Current-project anchor**: any `memory_remember/search/update/project` call with a `project` parameter anchors the session's current project; unanchored sessions only hit global entries (casual chat stays unaffected).
 - **Cache-friendly by design**: the static `meow-memory:guide` section is registered in the system prompt once — constant text, so it cannot break the provider's KV cache.
 - **Post-compaction re-injection**: after a session is compacted, the next turn automatically re-injects the long-term snapshot plus the project overviews this session fetched via `memory_project`, plus the entries this session wrote or updated — so the AI never suddenly goes amnesiac after compaction.
-- **Three things on top of the layers**: writes dedup and merge automatically; displayed timestamps are always `updated_at`; global information uses the global marker (distinct from leaving the field blank).
+- **Three things on top of the layers**: writes dedup and merge automatically; displayed timestamps are always `updated_at` (a separate `last_verified_at` records when consolidation last re-checked the entry, and does not affect ordering); global information uses the global marker (distinct from leaving the field blank).
 - **Per-window dream**: a window becomes dream-eligible once idle ≥ 3 hours, and its own main agent consolidates in rounds (atomic memories / topic / project summary); **peak-hour suppression** (09:00–12:00 and 14:00–18:00 in the configured `timeZone`, default Asia/Shanghai — the API's peak-tariff hours) prevents triggering. Typing `/dream` consolidates immediately on demand.
 - **Reflection**: after ≥7 consecutive tool steps within one task the plugin asks the model whether anything since the last consolidation is worth remembering. A turn whose last tool is a `memory_*` tool counts as already consolidated (no re-reflection).
 - **External memory trust gate**: a workspace-carried `.dsh-meow` that was not created on this machine (e.g. a cloned external repo) is paused by default — one notice on the first round, then `/meow-trust` re-enables instantly; libraries created locally and workspaces opened before the upgrade are trusted automatically, so normal use never notices.
@@ -118,8 +118,8 @@ First user message (turn 1)      Every message from turn 2            idle ≥3h
 │ ===== 长期记忆 ===== │          │ 可能相关的记忆，仅供  │        │ per-window dream:     │
 │ 【关于你】(soul)     │          │ 参考：keyword hits    │        │ three rounds (atomic/ │
 │ 【关于user】         │          │ top-2 (global +     │        │ topic, summary), 7+   │
-│ 【设计原则】(rules)   │          │ current-project     │        │ extracted, updated_at │
-│ 【记忆导引】          │          │ anchor)            │        │ stamped at T          │
+│ 【设计原则】(rules)   │          │ current-project     │        │ extracted, re-checked │
+│ 【记忆导引】          │          │ anchor)            │        │ get last_verified_at  │
 └────────────────────┘          └────────────────────┘        └──────────────────────┘
 independent snapshot message    seen ids recorded
 ↓ pristine user prompt          per session (sessions/<id>.json)

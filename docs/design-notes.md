@@ -34,7 +34,7 @@ Therefore hits are based on **entry keywords** (LLM-extracted or auto bigram).
 The scoring formula:
 
 ```
-intersection × idf × coverage × Ebbinghaus decay (by memory timestamp) × importance weight × title bonus
+intersection × idf × coverage × Ebbinghaus decay (content age 75% + usage age 25%) × importance weight × title bonus
 ```
 
 Both `importance` and `title` participate in scoring, so filling them in accurately at write time pays off.
@@ -95,7 +95,7 @@ It fires on the next check cycle after the peak ends, and **a dream already in p
 
 ## 8. Why `rules` need anti-churn
 
-Re-reviewing long-stable `rules` turns into no-op "updates for the sake of updating". `dream.rulesReviewDays` defaults to 2 days: **stable rules whose `updated_at` is older than that are skipped in dream round 1**; `0` = no filter.
+Re-reviewing long-stable `rules` turns into no-op "updates for the sake of updating". `dream.rulesReviewDays` defaults to 2 days: **stable rules whose content has not changed for longer than that are skipped in dream round 1**; `0` = no filter. (The criterion is `updated_at` = content-change time, deliberately not `last_verified_at` — consolidation refreshes that on every pass, so using it would disable the filter entirely.)
 
 ---
 

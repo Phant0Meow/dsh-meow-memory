@@ -99,7 +99,7 @@ Fetch one project's complete injection paragraph.
 |---|---|---|---|
 | `id` | string | Yes | Memory id |
 
-Returns that entry's complete metadata (keywords / status / importance / goal / timestamps and so on).
+Returns that entry's complete metadata (keywords / status / importance / goal / timestamps and so on; timestamps include `updated_at` last update and `last_verified_at` last verified).
 
 > Only a single `memory_read` records the "consulted" trace; a full `memory_project` panorama does not (the third dream round re-checks projects specifically).
 
@@ -117,7 +117,7 @@ Returns that entry's complete metadata (keywords / status / importance / goal / 
 | `project` | string | Project attribution |
 | `keywords` | string[] | Manually correct keywords |
 
-> `updated_at` (the memory timestamp) is refreshed by `memory_update` or by dream stamping; every displayed timestamp is `updated_at`.
+> Two timestamps are kept apart: `updated_at` (the memory timestamp = last update) only moves when **content** (body/title/goal/status) is rewritten — changing keywords, importance or attribution does not refresh it. `last_verified_at` (last verified) is written only by consolidation, meaning "as of that moment this entry was still correct"; it does not mean the content changed. Every displayed timestamp is `updated_at`, and ordering/decay never look at `last_verified_at`.
 
 ---
 

@@ -33,7 +33,7 @@
 - memory_search.out.hits.id: id completo da memória (passe-o para memory_read/memory_update/memory_find_similar).
 - memory_search.out.hits.keywords: As palavras-chave da entrada (extraídas por um LLM ou automaticamente).
 - memory_search.out.hits.project: Projeto ao qual a entrada pertence; ""=sem rótulo; entradas aplicáveis globalmente mostram "global".
-- memory_search.out.hits.updated_at: Timestamp da memória (última atualização, em milissegundos).
+- memory_search.out.hits.updated_at: Timestamp da memória (última atualização: quando o conteúdo foi alterado pela última vez; ser reconferida na consolidação não conta; em milissegundos).
 - memory_search.out.hits.explain: Pontuação bruta BM25 de palavras-chave (importance/recencyWeight/status voltam juntos no mesmo objeto).
 
 ### memory_find_similar

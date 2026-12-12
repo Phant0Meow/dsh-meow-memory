@@ -634,9 +634,13 @@ check('check gate passes after interval', dbW.claimCheckGate(0) === true)
   // 第 3 次：达上限 → 封存止损（不再无限重试）
   dbF.claimDream(widF, 'o-f3', 1000, LEASE)
   const leaseF3 = dbF.getDreamLease(widF)
+  const preUpdFail = dbF.list('fact')[0].updated_at
   const retF3 = recoverInterruptedDream(dbF, widF, wsF, '.dsh-meow')
   console.log('DBG leaseT=', leaseF3?.T, 'ret=', retF3, 'meta=', JSON.stringify(dbF.db.prepare("SELECT key, value FROM dream_meta WHERE key LIKE 'dreamfail%' ORDER BY key").all()), 'last_dream=', dbF.getWindow(widF)?.last_dream_time)
   check('recover zero-progress seals at cap', dbF.getWindow(widF)?.last_dream_time !== null && dbF.getDreamLease(widF) === null)
+  // v0.34.0：中断/失败封存=复查没跑完，不盖章；内容时间戳也不许被整理刷新
+  check('seal does not stamp last_verified_at (review not completed)', dbF.list('fact')[0].last_verified_at === null)
+  check('seal leaves updated_at untouched', dbF.list('fact')[0].updated_at === preUpdFail)
   // 封存即收尾：计数清零（下一轮从 1 重计，不继承旧失败）
   check('failure counter cleared after seal', dbF.recordDreamFailure(widF, 1000) === 1)
   dbF.clearDreamFailure(widF)
@@ -917,11 +921,34 @@ const dreamMsg0 = buildDreamMessage(dbD, wid, 5000, rounds, 0)
 const d0 = dreamMsg0.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
 check('dream round0 marker + title', d0.includes('[meow-memory-dream]') && d0.includes('第 1/3 组 - 原子记忆条目'))
 check('dream round0 project headings', d0.includes('【project：dsh】') && d0.includes('【project：femo】') && d0.includes('【project：无项目 - 全局信息，或缺少项目标签】'))
-check('dream round0 T label + timestamp rule', d0.includes('本窗口记忆封存时间戳：1970-01-01 00:00') && d0.includes('时间戳规则') && d0.includes('**最后更新**'))
+check('dream round0 T label + timestamp rule', d0.includes('本窗口记忆封存时间戳：1970-01-01 00:00') && d0.includes('时间戳规则') && d0.includes('「最后更新」') && d0.includes('「上次确认」'))
 check('dream round0 judgement + rules', d0.includes('如何判断该更新') && d0.includes('project标签是否准确') && d0.includes('importance') && d0.includes('拆分成多条') && d0.includes('本组整理完成'))
-check('dream round0 row full id + absolute timestamps', /\[fact [a-z0-9]{9}-[a-z0-9]{26} \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]/.test(d0))
+check('dream round0 row full id + absolute timestamps', /\[fact [a-z0-9]{9}-[a-z0-9]{26} 最后更新 \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]/.test(d0))
 check('dream round0 rows carry keywords line', d0.includes('关键词: 事实, 测试') && d0.includes('关键词: （无）'))
 check('dream round0 excludes topic rows', !d0.includes('话题X') && !d0.includes('外来话题'))
+// v0.34.0：两个时间戳分开。updated_at=最后更新（只有内容改写才前进）；
+// last_verified_at=上次确认（只由整理收尾写，不碰 updated_at）
+const tsFact = dbD.insert({ level: 'fact', content: '时间戳语义测试', project: 'dsh', source_session: wid, created_at: 1200 })
+dbD.db.prepare('UPDATE fact SET updated_at = ? WHERE id = ?').run(1000, tsFact.id) // 固定起点便于断言
+dbD.update('fact', tsFact.id, { keywords: ['甲', '乙'], importance: 3, project: 'femo' })
+check('updated_at unchanged by retrieval-only edits (keywords/importance/project)', dbD.findById(tsFact.id).row.updated_at === 1000)
+check('retrieval-only edits still applied', dbD.findById(tsFact.id).row.importance === 3 && dbD.findById(tsFact.id).row.project === 'femo')
+dbD.update('fact', tsFact.id, { content: '时间戳语义测试（改）' })
+const tsAfterContent = dbD.findById(tsFact.id).row
+check('updated_at bumped by content edit', tsAfterContent.updated_at > 1000)
+check('content edit does not touch last_verified_at', tsAfterContent.last_verified_at === null)
+const tsVerified0 = dbD.stampVerified([{ level: 'fact', id: tsFact.id }], 5000)
+const tsAfterVerify = dbD.findById(tsFact.id).row
+check('stampVerified writes last_verified_at', tsVerified0 === 1 && tsAfterVerify.last_verified_at === 5000)
+check('stampVerified leaves updated_at alone', tsAfterVerify.updated_at === tsAfterContent.updated_at)
+dbD.stampVerified([{ level: 'fact', id: tsFact.id }], 4000)
+check('stampVerified never moves backwards', dbD.findById(tsFact.id).row.last_verified_at === 5000)
+// 状态变更算内容变更（「已完成」列表按它排序）；纯审计字段（editHistory）不算
+dbD.update('fact', tsFact.id, { editHistory: 'jot-remember-win-dream-turn(1)' })
+check('audit-only edit does not bump updated_at', dbD.findById(tsFact.id).row.updated_at === tsAfterContent.updated_at)
+dbD.update('fact', tsFact.id, { status: 'archived' })
+check('status change bumps updated_at', dbD.findById(tsFact.id).row.updated_at > tsAfterContent.updated_at)
+dbD.update('fact', tsFact.id, { status: 'active' })
 
 // v0.17.0：accessed（memory_read 查阅留痕）进第一轮清单；rules 防 churn 时间过滤
 const readFact = dbD.insert({ level: 'fact', content: '查阅过的事实', project: 'dsh', source_session: 'win-other3', created_at: 800 })
@@ -983,6 +1010,7 @@ advanceDream(agentClaim, '.dsh-meow') // 仅 topic 轮 → 收尾
 check('advanceDream finishes (only topic round)', dbClaim.getDreamLease('win-claim') === null)
 check('advanceDream sets last_dream_time', dbClaim.getWindow('win-claim')?.last_dream_time !== null)
 dbClaim.insert({ level: 'fact', content: '待整理的记忆', source_session: 'win-claim' })
+const preUpdClaim = dbClaim.list('fact').find((r) => r.content === '待整理的记忆')?.updated_at
 check('startWindowDream: ok', startWindowDream({}, agentClaim, wsClaim, '.dsh-meow') === true)
 check('startWindowDream: second rejected while running', startWindowDream({}, agentClaim, wsClaim, '.dsh-meow') === false)
 check('lease set while running', dbClaim.getDreamLease('win-claim') !== null)
@@ -991,6 +1019,12 @@ check('advanceDream advances to topic round', dbClaim.getDreamLease('win-claim')
 advanceDream(agentClaim, '.dsh-meow') // topic 轮完成 → 收尾
 check('advanceDream finishes after topic round', dbClaim.getDreamLease('win-claim') === null)
 check('advanceDream sets last_dream_time', dbClaim.getWindow('win-claim')?.last_dream_time !== null)
+{
+  // v0.34.0：整理收尾只给本轮复查过的条目盖「上次确认」，绝不动 updated_at（内容时间）
+  const reviewedClaim = dbClaim.list('fact').find((r) => r.content === '待整理的记忆')
+  check('dream finalize stamps last_verified_at', typeof reviewedClaim?.last_verified_at === 'number' && reviewedClaim.last_verified_at > 0)
+  check('dream finalize leaves updated_at untouched', reviewedClaim?.updated_at === preUpdClaim, `before=${preUpdClaim} after=${reviewedClaim?.updated_at}`)
+}
 
 // 双版本投递契约（2026-09-10）：第 0 组 followup（另起轮），后续组 steer（连着同轮
 // ——dream 多组不分轮，一个任务一个 turn）。有 followup 也必须走 steer 推进。
@@ -1024,6 +1058,7 @@ dbClaim.touchWindow('win-claim', wsClaim, Date.now())
 startWindowDream({}, agentClaim, wsClaim, '.dsh-meow')
 abortDream(agentClaim, '.dsh-meow')
 check('abortDream finalizes immediately', dbClaim.getDreamLease('win-claim') === null && dbClaim.getWindow('win-claim')?.last_dream_time !== null)
+check('abortDream does not stamp last_verified_at (user stopped it)', dbClaim.list('fact').find((r) => r.content === '中止用记忆')?.last_verified_at === null)
 dbClaim.close()
 
 // steer 抛错兜底（2026-09-10，dsh 0.1.5 实测事故回归）：0.1.5 起 agent 的 inbox
@@ -1437,19 +1472,25 @@ check('new session gets hits', inj3 !== null && inj3.text.includes('3081 端口�
   check('#91 hit injection happened', injU !== null && injU.injectedIds.includes(rowU.id))
   const after = dbU.findById(rowU.id)?.row
   check('#91 injection bumps hit_count and last_accessed_at', after?.hit_count === 1 && typeof after?.last_accessed_at === 'number' && after.last_accessed_at > 0, JSON.stringify({ hc: after?.hit_count, la: after?.last_accessed_at }))
-  // 衰减读数换轨：长期在用（last_accessed_at 新）但没人编辑（updated_at 老）的记忆不再被判过期。
+  // 衰减权重换轨（#140，v0.34.0）：内容年龄占 75%、使用年龄占 25%。
+  // 被搜到仍加分，但不再"命中即回满 1.0"——老条目没法靠被反复挖出来长期钉在头部。
   // 需要第二个文档压住 raw≥0.85×max 的"超级匹配豁免"——单文档检索永不衰减。
-  const { search, recencyWeight } = await import('./lib/index.js')
+  const { search, recencyWeight, decayWeight } = await import('./lib/index.js')
   const now = Date.now()
   const strong = { id: 'strong', level: 'fact', title: null, content: '端口约定 端口约定 端口约定', keywords: [], importance: 3, created_at: 0, updated_at: now }
-  const target = (la) => ({ id: 't', level: 'fact', title: null, content: '端口约定 备注说明', keywords: [], importance: 1, created_at: 0, updated_at: now - 90 * 86_400_000, ...(la === undefined ? {} : { last_accessed_at: la }) })
-  const wOf = (la) => search('端口约定', [strong, target(la)], { now, k: 5, explain: true }).find((h) => h.id === 't').explain.recencyWeight
-  const wUsed = wOf(now - 3_600_000) // 1 小时前刚被用过
-  const wNever = wOf(undefined) // 从未被用 → 回退 updated_at（90 天前）
+  const target = (la, upd = now - 90 * 86_400_000) => ({ id: 't', level: 'fact', title: null, content: '端口约定 备注说明', keywords: [], importance: 1, created_at: 0, updated_at: upd, ...(la === undefined ? {} : { last_accessed_at: la }) })
+  const wOf = (la, upd) => search('端口约定', [strong, target(la, upd)], { now, k: 5, explain: true }).find((h) => h.id === 't').explain.recencyWeight
+  const wUsed = wOf(now - 3_600_000) // 90 天前写的，1 小时前刚被用过
+  const wNever = wOf(undefined) // 从未被用 → 使用年龄回退内容年龄
   const wOld = wOf(now - 90 * 86_400_000) // 90 天前用过一次
-  check('#91 decay reads last_accessed_at (used 1h ago → weight 1)', wUsed === 1, String(wUsed))
-  check('#91 never-used falls back to updated_at (90d → 0.15)', wNever === 0.15 && wNever < 1, String(wNever))
-  check('#91 used-90d-ago decays same as never (signal is usage time)', wOld === 0.15, String(wOld))
+  const wFreshContentUsed = wOf(now - 3_600_000, now - 3 * 86_400_000) // 3 天前写的、刚被用过
+  check('#140 decay = 内容年龄(75%) + 使用年龄(25%)：老内容+刚用过 = 0.3625', Math.abs(decayWeight(now, now - 90 * 86_400_000, now - 3_600_000) - 0.3625) < 1e-9, String(wUsed))
+  check('#140 explain 显示四舍五入 3 位（0.3625 → 0.363）', wUsed === 0.363, String(wUsed))
+  check('#140 never-used falls back to content age (90d → 0.15)', Math.abs(wNever - 0.15) < 1e-9 && wNever < 1, String(wNever))
+  check('#140 使用年龄与内容年龄一样旧时无加成 (90d → 0.15)', Math.abs(wOld - 0.15) < 1e-9, String(wOld))
+  check('#140 命中不再回满：老内容即使刚被用也远低于 1', wUsed < 0.5, String(wUsed))
+  check('#140 使用加成有上限 (≤ 25%)', wUsed - wNever <= 0.25 + 1e-9, String(wUsed - wNever))
+  check('#140 新内容+刚用过 = 0.75×0.8+0.25×1 = 0.85', Math.abs(wFreshContentUsed - 0.85) < 1e-9, String(wFreshContentUsed))
   check('#91 recencyWeight tier sanity', recencyWeight(90 * 86_400_000) === 0.15)
   dbU.close()
   rmSync(wsU, { recursive: true, force: true })
@@ -3755,6 +3796,60 @@ rmSync(wsNoDb, { recursive: true, force: true })
   const l2 = lazyRes()
   lazyLate({ headers: { host: '127.0.0.1:19387' } }, l2)
   check('#78 lazy: 服务晚到 → 该请求起自动升级官方闸', l1.statusCode === null && l2.statusCode === 403)
+}
+
+// ── v0.34.0 迁移安全：老库（无 last_verified_at 列）补列 + 回填，且不碰任何已有数据 ──
+{
+  const wsMig = mkdtempSync(join(tmpdir(), 'mm-migrate-'))
+  const pathMig = memoryDbPath(wsMig)
+  let target
+  {
+    const db = new MemoryDb(pathMig)
+    target = db.insert({ level: 'fact', content: '老库条目', project: 'dsh', source_session: 's-old', keywords: ['老库'] })
+    db.insert({ level: 'topic', content: '老库话题', title: '老话题', project: 'dsh', source_session: 's-old' })
+    // 外部导入可能留下 REAL 时间戳：迁移要能截断成毫秒整数，不能因此把开库搞崩
+    const realRow = db.insert({ level: 'fact', content: 'REAL 时间戳条目', project: 'dsh', source_session: 's-old' })
+    db.db.prepare('UPDATE fact SET updated_at = ? WHERE id = ?').run(1234.5, realRow.id)
+    db.db.prepare('UPDATE fact SET updated_at = ? WHERE id = ?').run(11111, target.id)
+    db.db.prepare('UPDATE topic SET updated_at = ?').run(22222)
+    // 模拟 0.33.x 的老库结构：只删掉新列，其它列与数据原样（等同用户升级前的库）
+    for (const lv of ['soul', 'user', 'project', 'fact', 'lesson', 'topic', 'rules']) {
+      db.db.exec(`ALTER TABLE ${lv} DROP COLUMN last_verified_at`)
+    }
+    db.close()
+  }
+  const db2 = new MemoryDb(pathMig)
+  const f2 = db2.findById(target.id).row
+  check('migrate: 补列并按 updated_at 回填 last_verified_at', f2.last_verified_at === 11111 && f2.updated_at === 11111, `verified=${f2.last_verified_at} updated=${f2.updated_at}`)
+  check('migrate: 回填不碰正文/归属/状态等既有数据', f2.content === '老库条目' && f2.project === 'dsh' && f2.status === 'active' && f2.keywords.join() === '老库')
+  check('migrate: 每一层都回填（topic 同口径）', db2.list('topic')[0].last_verified_at === 22222)
+  const realAfter = db2.db.prepare(`SELECT typeof(last_verified_at) AS t, last_verified_at AS v FROM fact WHERE content = 'REAL 时间戳条目'`).get()
+  check('migrate: REAL 时间戳截断成整数、不阻断迁移', realAfter?.t === 'integer' && realAfter?.v === 1234, JSON.stringify(realAfter))
+  const freshRow = db2.insert({ level: 'fact', content: '新代码写入的条目', project: 'dsh' })
+  check('migrate: 新写入条目 last_verified_at = null（从没复查过）', db2.findById(freshRow.id).row.last_verified_at === null)
+  db2.close()
+  // 幂等：再次打开不能把"没复查过"的 NULL 又回填成 updated_at
+  const db3 = new MemoryDb(pathMig)
+  check('migrate: 再次打开幂等（老条目值不变、新条目仍为 null）',
+    db3.findById(target.id).row.last_verified_at === 11111 && db3.findById(freshRow.id).row.last_verified_at === null)
+  check('migrate: 表结构完整可用（写入/读取往返）', (() => {
+    const r = db3.insert({ level: 'lesson', content: '迁移后写入', project: 'dsh', corrected: 1 })
+    const back = db3.findById(r.id).row
+    return back.content === '迁移后写入' && back.last_verified_at === null && back.corrected === 1
+  })())
+  // 并发补列：另一实例抢先补上时 ALTER 会抛 "duplicate column name"，必须视为成功而不是把开库搞崩
+  check('migrate: 重复补列幂等（duplicate column 不抛）',
+    db3.addColumn('fact', 'probe_col', 'TEXT') === true && db3.addColumn('fact', 'probe_col', 'TEXT') === false)
+  // 迁移函数本身再跑一次（列已存在）：只开事务复查、不改值、不抛
+  let reRunOk = true
+  try {
+    db3.migrateLastVerified('fact')
+  } catch {
+    reRunOk = false
+  }
+  check('migrate: 迁移函数可重入且不改已有值', reRunOk && db3.findById(target.id).row.last_verified_at === 11111)
+  db3.close()
+  rmSync(wsMig, { recursive: true, force: true })
 }
 
 // 信任门隔离收尾（#64）：env 装回、临时 home 清掉。

@@ -29,7 +29,7 @@ I. What the memory store holds
 - Injected memories are for reference only:
    They may or may not be relevant to the task at hand — if an injection has nothing to do with the current topic, its keywords are usually off, so update them.
    They may be accurate, stale, or plain wrong — if you find an entry that is incomplete, contradicts reality, or is out of date, update it.
-- Memories are ordered by "last updated" timestamp. On conflict the newest wins; older ones can still be read as history.
+- Memories are ordered by "last updated" timestamp. When two entries conflict, the timestamp is only a hint — work out which one is out of date, ask the user if you can't, and don't assume the newer one is right. (The `updated_at` timestamp only updates when the content is changed.)
 
 
 II. The memory tools you have

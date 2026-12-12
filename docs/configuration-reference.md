@@ -40,8 +40,8 @@ All fields are optional (profile patch or `cordis.patch.yml`). **You don't have 
       checkMinutes: 15
       timeZone: 'Asia/Shanghai'  # the user's machine clock is US time; suppression
                                  # windows must follow this fixed zone instead
-      rulesReviewDays: 2      # stable rules whose updated_at is older than this many
-                              # days are skipped in dream round 1 (anti-churn); 0 = off
+      rulesReviewDays: 2      # stable rules whose content has not changed for this
+                              # many days are skipped in dream round 1 (anti-churn); 0 = off
     delegate:
       model: ''               # model override for memory work (optional): when set,
                               # reflection turns and dream rounds automatically run on
@@ -115,7 +115,7 @@ Changing it migrates the old directory automatically (same-volume move / cross-v
 | `dream.suppressLeadMinutes` | number 0–120 | `15` | Extra non-triggering minutes before each suppression window starts |
 | `dream.checkMinutes` | number ≥1 | `15` | Check cycle |
 | `dream.timeZone` | string | `Asia/Shanghai` | Time zone used for the suppression windows |
-| `dream.rulesReviewDays` | number ≥0 | `2` | Stable `rules` whose `updated_at` is older than this many days are skipped in dream round 1; `0` = no filter |
+| `dream.rulesReviewDays` | number ≥0 | `2` | Stable `rules` whose content has not changed for longer than this many days are skipped in dream round 1; `0` = no filter |
 
 ### delegate
 

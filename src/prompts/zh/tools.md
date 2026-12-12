@@ -33,7 +33,7 @@
 - memory_search.out.hits.id: 完整记忆 id（可传给 memory_read/memory_update/memory_find_similar）。
 - memory_search.out.hits.keywords: 记忆关键词列表（LLM 提取或自动 bigram）。
 - memory_search.out.hits.project: 项目归属；""=未标记；全局信息为"全局"。
-- memory_search.out.hits.updated_at: 记忆时间戳（最后更新时间，毫秒）。
+- memory_search.out.hits.updated_at: 记忆时间戳（最后更新时间：内容最后一次被改写；整理时复查确认不算，毫秒）。
 - memory_search.out.hits.explain: bm25 关键词原始分（importance/recencyWeight/status 随行返回，不单独描述）。
 
 ### memory_find_similar

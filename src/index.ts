@@ -16,7 +16,7 @@
  *   北京时间峰时 09:00–12:00 / 14:00–18:00 及前 15 分钟抑制不触发）——每个窗口由
  *   自己的主 agent 整理自己建立/提取过的记忆，分轮处理（原子记忆 project/fact/lesson
  *   → topic 记忆 → 项目总结，2026-08-22 加第三轮），project 小标题分段；
- *   updated_at 封存（"记忆时间戳"=最后更新时间）；串行；旧窗口不碰。
+ *   复查过的条目打「上次确认」（last_verified_at），updated_at 只随内容改写前进；串行；旧窗口不碰。
  * - 迁移：首次打开库时把旧 PROJECT.md 导入 SQLite，文件改名 .imported 留底。
  */
 
@@ -274,7 +274,7 @@ const config = z.object({
       checkMinutes: z.number().min(1).default(15),
       // 用户系统是美区时间（隐私设置），抑制时段按中国时区计算
       timeZone: z.string().default('Asia/Shanghai'),
-      /** rules 防 churn（测评 2026-08-25）：updated_at 距今超该天数的稳定准则不进 dream 第 1 轮清单；0=不过滤。 */
+      /** rules 防 churn（测评 2026-08-25）：内容超该天数没改过的稳定准则不进 dream 第 1 轮清单；0=不过滤。 */
       rulesReviewDays: z.number().min(0).default(DEFAULT_RULES_REVIEW_DAYS),
     })
     .default({}),
@@ -2500,7 +2500,7 @@ export { MemoryDb, memoryDbPath, getDb, closeAllDbs, backupMemoryDb, DB_IDLE_TTL
 export { migrateLegacy } from './migrate.js'
 export { buildHitInjection, buildInjection, buildReinjection, buildProjectSectionText, readSeen, markSearched, markAccessed, readInjected, markInjected, markProjectQueried, readProjectQueried, markWritten, readWritten, markReinjectPending, clearReinjectPending, isReinjectPending, MAX_REINJECT_PROJECTS, MAX_REINJECT_WRITTEN, sessionsFile, getCurrentProject, setCurrentProject, releaseSeen } from './inject.js'
 export { buildReflectMessage, consecutiveToolSteps, scanTurn } from './reflect.js'
-export { tokenize, stemEn, search, findSimilar, topicDrift, recencyWeight } from './bm25.js'
+export { tokenize, stemEn, search, findSimilar, topicDrift, recencyWeight, decayWeight, ACCESS_WEIGHT } from './bm25.js'
 export { fillTemplate, keyedValue, resolveSlotText, setPromptLang, getPromptLang, DEFAULT_LANG, SLOTS } from './prompt-loader.js'
 export { DEFAULT_HOME_DIR, activeHomeDir, setActiveHomeDir, dshHomeDir, pluginRootDir, homeDirPresets, resolveHomeDir, switchHomeDir, type HomeDirSwitch } from './home-dir.js'
 export { setMemoryToolGate, registerMemoryTools } from './tools.js'

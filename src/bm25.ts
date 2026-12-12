@@ -22,7 +22,7 @@ export interface Doc {
   keywords: string[]
   importance: number
   created_at: number
-  /** 记忆时间戳 = 最后更新时间。 */
+  /** 记忆时间戳 = 最后更新时间（只有内容被改写才前进；整理复查打的是 last_verified_at）。 */
   updated_at: number
   /** #91：最后使用时间（自动注入/检索命中时刷新）。衰减按"多久没用过"而非
    *  "多久没被编辑"——从未被用（null/缺省）回退 updated_at。 */
@@ -280,6 +280,21 @@ export function recencyWeight(ageMs: number): number {
   return 0.08
 }
 
+/** #140（v0.34.0）：衰减里"使用时间"的权重（剩下 0.75 给内容时间）。
+ *  #91 原口径只按"最后使用时间"算年龄——被搜到一次年龄就归零、权重回满 1.0，
+ *  于是"被反复挖出来的错误记忆"能永远压住"写得更新、但没人搜的正确教训"（#140 报告人实证）。
+ *  现在两段加权：内容年龄（这条信息多旧）占 75%，使用年龄（最近多常被用）占 25%。
+ *  "被搜到"仍然有用（最多把权重往上抬 25%），但救不活一条老条目。
+ *  从未被用过时 last_accessed_at 为空，两段同值 → 权重 = 纯内容年龄。 */
+export const ACCESS_WEIGHT = 0.25
+
+/** 衰减权重 = (1-ACCESS_WEIGHT)×内容年龄档 + ACCESS_WEIGHT×使用年龄档（见 ACCESS_WEIGHT）。 */
+export function decayWeight(now: number, updatedAt: number, accessedAt: number | null | undefined): number {
+  const wContent = recencyWeight(now - updatedAt)
+  const wAccess = recencyWeight(now - (accessedAt ?? updatedAt))
+  return (1 - ACCESS_WEIGHT) * wContent + ACCESS_WEIGHT * wAccess
+}
+
 export interface RankedHit {
   id: string
   level: string
@@ -354,9 +369,9 @@ export function search(query: string, docs: Doc[], opts: SearchOptions = {}): Ra
     if (raw[di] <= 0) continue
     let w = 1
     if (now !== null && docs[di].importance < 3 && !(raw[di] >= 0.85 * maxRaw)) {
-      // #91：艾宾浩斯按"最后使用时间"（last_accessed_at，从未被用回退 updated_at）——
-      // updated_at 只在编辑时刷新，长期在用但没人改的记忆会被误判成过期。
-      w = recencyWeight(now - (docs[di].last_accessed_at ?? docs[di].updated_at))
+      // #91/#140：内容年龄为主、使用年龄为辅（见 decayWeight）——被搜到仍加分，
+      // 但不再"命中即回满"，错误条目无法靠反复被挖出长期钉在头部。
+      w = decayWeight(now, docs[di].updated_at, docs[di].last_accessed_at)
     }
     hits.push({
       id: docs[di].id,
@@ -377,12 +392,13 @@ export function search(query: string, docs: Doc[], opts: SearchOptions = {}): Ra
 
 /**
  * 关键词命中打分（每消息命中链路专用）：
- *   score = 交集分 × 覆盖率 × 艾宾浩斯(updated_at) × importance 权重 × title 加成
+ *   score = 交集分 × 覆盖率 × 艾宾浩斯(内容 80% + 使用 20%) × importance 权重 × title 加成
  * - 匹配面 = 调用方准备的 docs.content（记忆 keywords 串，或旧条目回退的内容片段）+ title；
  *   query = 用户消息全文 bigram；
  * - 交集分 = Σ(命中的词条 × query 词频 × idf)——稀有词命中含金量高；
  * - 覆盖率 = 命中词条数 / 该记忆匹配面词条总数——防"一个词碰瓷上榜"；
- * - 艾宾浩斯按记忆时间戳（updated_at）衰减，importance≥3 或超级匹配（≥0.85×本轮最高交集分）豁免；
+ * - 艾宾浩斯衰减按「内容年龄 80% + 使用年龄 20%」加权（#140；使用年龄缺省回退内容年龄），
+ *   importance≥3 或超级匹配（≥0.85×本轮最高交集分）豁免；
  * - importance 权重 = 1 + (importance-1)×0.25（3 星 ×1.5）；title 被命中 ×1.2。
  */
 export function keywordHitScore(query: string, docs: Doc[], opts: SearchOptions = {}): RankedHit[] {
@@ -476,7 +492,7 @@ export function keywordHitScore(query: string, docs: Doc[], opts: SearchOptions 
     const coverage = len > 0 ? overlap / Math.min(len, qLen) : 0
     let w = 1
     if (now !== null && docs[di].importance < 3 && !(raw[di] >= 0.85 * maxRaw)) {
-      w = recencyWeight(now - (docs[di].last_accessed_at ?? docs[di].updated_at)) // #91 同 search：按最后使用时间衰减
+      w = decayWeight(now, docs[di].updated_at, docs[di].last_accessed_at) // #140：内容 80% + 使用 20%
     }
     const impW = 1 + (docs[di].importance - 1) * 0.25
     const titleHit = tokenize(docs[di].title ?? '').some((t) => qTf.has(t))
