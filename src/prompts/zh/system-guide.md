@@ -39,7 +39,7 @@
 1. 添加新记忆：memory_remember
 - 必填参数：content（内容）/ project/ importance（重要性评估）。keywords 可省略（省略时自动提取；提供时必须是 JSON 数组，例如 "keywords": ["登录", "鉴权"]，绝不要写成逗号串或裸列表）。
 - 与已有条目高度重复应该用update合并，更新而非新增。
-- 你用 memory_remember 新建记忆时，如果这条记忆替代（推翻）了某条旧记忆，请使用 replaces 参数传旧条目 id——工具会顺手把旧条归档；不传就自己用 memory_update 归档旧条。新旧并存只会让检索把两个相反的结论一起给你。
+- 你用 memory_remember 新建记忆时，如果这条记忆替代（推翻）了某条旧记忆，请使用 replaces 参数传旧条目 id——工具会顺手把旧条归档；不传就自己用 memory_update 归档旧条。新旧并存只会让检索把两个相反的结论一起给你。归档旧条时顺手传 memory_update 的 refuted_by 指向取代它的那条，历史里才分得清"被明确否决"和"只是没人再用了"。
 - 已有条目信息太多需要拆解，可以用memory_remember新增条目。
 
 2. 更新已有记忆条目：memory_update

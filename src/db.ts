@@ -16,6 +16,7 @@
  *   last_verified_at = 最后确认时间（整理复查时被检查过、认为仍然正确的时刻，由 dream 收尾写；
  *                      null = 从没复查过）。它不说明内容变过，只说明"到那时候为止，它还是对的"。
  * 对外展示的"记忆时间戳"= updated_at。
+ * refuted_by = 反向指针（v0.35.0）：这条被哪条（完整 id）推翻/取代；null = 从未被明确否决——
  * 驱动：node:sqlite（Node ≥22.5 内置，宿主 @deepseek-ai/dsh-storage-sqlite 同款）。
  */
 
@@ -153,6 +154,10 @@ export interface MemoryRow {
   updated_at: number // 最后更新时间：内容被改写才前进（检索辅助属性不算）
   last_verified_at: number | null // 最后确认时间：整理复查认为仍然正确；null=从未复查
   last_accessed_at: number | null
+  /** 反向指针（#140 报告人建议，v0.35.0）：这条被**哪条**推翻/取代了（存完整 id，多条逗号分隔）。
+   *  null = 从未被明确否决——用来区分「失效」与「从未被质疑」，检索层才不会把两者当同一件事。
+   *  写入：memory_remember(replaces) 归档旧条目时自动写；memory_update(refuted_by) 用于事后否决。 */
+  refuted_by: string | null
   /** 编辑史（建议三）：每次落库写入追加一条事件，分号分隔。格式
    *  `场景-动作-会话短id-turn(n)`（随手记，出处=第 n 轮）或
    *  `场景-动作-会话短id-turnRange(a,b)`（反思/整理，素材=a..b-1 轮，b=处理轮本身）。
@@ -174,6 +179,8 @@ export interface MemoryPatch {
   goal?: string | null
   /** editHistory_infoFrom 整列写入（追加+cap 由调用方用 appendEditEvent 算好再传）。 */
   editHistory?: string
+  /** 反向指针：被哪条推翻（完整 id；'' = 清空）。不属于内容，不刷新 updated_at。 */
+  refuted_by?: string | null
 }
 
 /** 时间前缀 id：base36(毫秒,9位) + '-' + 26 位随机 = 36 字符，id 排序 ≈ 创建顺序。 */
@@ -195,6 +202,7 @@ const COMMON_COLS = `
   updated_at INTEGER NOT NULL,
   last_verified_at INTEGER,
   last_accessed_at INTEGER,
+  refuted_by TEXT,
   editHistory_infoFrom TEXT
 `
 
@@ -335,6 +343,9 @@ export class MemoryDb {
       // 补列+回填在同一个写事务里做（见 migrateLastVerified）：要么全成、要么全不成，
       // 绝不留下「列有了、数据没回填」的半截库。
       if (!cols.has('last_verified_at')) this.migrateLastVerified(level)
+      // v0.35.0：反向指针列（#140 报告人建议）——「这条被哪条推翻」的因果链。
+      // 纯新增列、无回填（NULL = 从未被明确否决，这本身就是语义），ALTER 原子，无需事务。
+      if (!cols.has('refuted_by')) this.addColumn(level, 'refuted_by', 'TEXT')
       // 旧 UUID（不以 9 位时间前缀开头）→ 按 created_at 重写 id
       const legacy = this.p(`SELECT id FROM ${level}`).all() as Array<{ id: string }>
       for (const { id } of legacy) {
@@ -467,16 +478,17 @@ export class MemoryDb {
       updated_at: row.updated_at ?? now,
       last_verified_at: row.last_verified_at ?? null,
       last_accessed_at: row.last_accessed_at ?? null,
+      refuted_by: row.refuted_by ?? null,
       editHistory_infoFrom: row.editHistory_infoFrom ?? null,
     }
     this.db
       .prepare(
-        `INSERT INTO ${full.level} (id, title, content, importance, keywords, status, source_session, hit_count, created_at, updated_at, last_verified_at, last_accessed_at, editHistory_infoFrom
+        `INSERT INTO ${full.level} (id, title, content, importance, keywords, status, source_session, hit_count, created_at, updated_at, last_verified_at, last_accessed_at, refuted_by, editHistory_infoFrom
           ${full.level === 'project' ? ', project, subcategory' : ''}
           ${full.level === 'fact' || full.level === 'lesson' || full.level === 'rules' ? ', project' : ''}
           ${full.level === 'lesson' ? ', corrected' : ''}
           ${full.level === 'topic' ? ', goal, project' : ''}
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           ${full.level === 'project' ? ', ?, ?' : ''}
           ${full.level === 'fact' || full.level === 'lesson' || full.level === 'rules' ? ', ?' : ''}
           ${full.level === 'lesson' ? ', ?' : ''}
@@ -496,6 +508,7 @@ export class MemoryDb {
         full.updated_at,
         full.last_verified_at,
         full.last_accessed_at,
+        full.refuted_by,
         full.editHistory_infoFrom,
         ...(full.level === 'project' ? [full.project ?? '', full.subcategory] : []),
         ...(full.level === 'fact' || full.level === 'lesson' || full.level === 'rules' ? [full.project] : []),
@@ -577,6 +590,7 @@ export class MemoryDb {
     if (patch.subcategory !== undefined && level === 'project') push('subcategory', patch.subcategory)
     if (patch.goal !== undefined && level === 'topic') push('goal', patch.goal, true)
     if (patch.editHistory !== undefined) push('editHistory_infoFrom', patch.editHistory)
+    if (patch.refuted_by !== undefined) push('refuted_by', patch.refuted_by) // 反向指针：不是内容
     if (patch.project !== undefined && level === 'topic') push('project', patch.project)
     if (sets.length === 0) return false
     if (contentChanged) push('updated_at', Date.now()) // 记忆时间戳=最后更新时间：只有内容改写才前进
@@ -968,6 +982,7 @@ export class MemoryDb {
       updated_at: Number(r.updated_at),
       last_verified_at: r.last_verified_at == null ? null : Number(r.last_verified_at),
       last_accessed_at: r.last_accessed_at == null ? null : Number(r.last_accessed_at),
+      refuted_by: r.refuted_by == null ? null : String(r.refuted_by),
       editHistory_infoFrom: r.editHistory_infoFrom == null ? null : String(r.editHistory_infoFrom),
     }
   }

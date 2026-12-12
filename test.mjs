@@ -265,8 +265,51 @@ check('update by prefix', db.update('topic', topicId.slice(0, 8), { status: 'act
   const missSup = await byNameSup.memory_remember.execute({ content: '带垃圾 id 的条目', project: 'p', keywords: ['垃圾'], importance: 1, replaces: 'zzzzzzzzz-doesnotexist' }, execSup())
   check('#140 找不到的 id 不猜、进 replacesMissing', Array.isArray(missSup.replacesMissing) && missSup.replacesMissing.length === 1 && (missSup.archived ?? []).length === 0)
 
+  // ── v0.35.0 反向指针（refuted_by）：replaces 归档时自动写；memory_update 可事后写/清 ──
+  check('#140 replaces 自动写反向指针（旧条 refuted_by = 新条 id）', dbSup.findById(oldSup.id)?.row.refuted_by === newSup.id)
+  const readOldSup = await byNameSup.memory_read.execute({ id: oldSup.id }, execSup())
+  check('#140 memory_read 回传 refuted_by', readOldSup.refuted_by === newSup.id)
+  check('#140 memory_read 渲染点出被取代', String(byNameSup.memory_read.output.render([], readOldSup)[0]?.text ?? '').includes('已被取代'))
+  const old2 = await byNameSup.memory_remember.execute({ content: '旧结论二：端口改用 8080', project: 'p', keywords: ['端口', '8080'], importance: 2 }, execSup())
+  const upd2 = await byNameSup.memory_update.execute({ id: old2.id, status: 'archived', refuted_by: newSup.id.slice(0, 12) }, execSup())
+  check('#140 memory_update 事后否决写入反向指针（短 id 归一为完整 id）', upd2.ok === true && dbSup.findById(old2.id)?.row.refuted_by === newSup.id)
+  const searchAll = await byNameSup.memory_search.execute({ query: '端口 8080', status: 'all', k: 10 }, execSup())
+  const hitOld2 = (searchAll.hits ?? []).find((h) => h.id === old2.id)
+  check('#140 检索 status:all 带出 refuted_by', hitOld2?.refuted_by === newSup.id, JSON.stringify(hitOld2?.refuted_by))
+  check('#140 检索渲染点出「已被…取代」', byNameSup.memory_search.output.render([], searchAll).some((t) => String(t.text).includes('已被')))
+  const upd3 = await byNameSup.memory_update.execute({ id: old2.id, refuted_by: '' }, execSup())
+  check('#140 refuted_by 空串 = 解除否决（清空）', upd3.ok === true && dbSup.findById(old2.id)?.row.refuted_by === null)
+  let refErr = ''
+  try { await byNameSup.memory_update.execute({ id: old2.id, refuted_by: 'zzzzzzzzz-doesnotexist' }, execSup()) } catch (e) { refErr = String(e?.message ?? e) }
+  check('#140 refuted_by 找不到 → 报错不猜', refErr.includes('没有匹配'))
+  let selfErr = ''
+  try { await byNameSup.memory_update.execute({ id: old2.id, refuted_by: old2.id }, execSup()) } catch (e) { selfErr = String(e?.message ?? e) }
+  check('#140 refuted_by 指向自己 → 报错', selfErr.includes('不能指向自己'))
+
   closeAllDbs()
   rmSync(wsSup, { recursive: true, force: true })
+}
+
+// ── v0.35.0：反向指针列迁移（纯新增、无回填；老数据 NULL）+ 写入不刷新 updated_at ──
+{
+  const wsRB = mkdtempSync(join(tmpdir(), 'mm-refutedby-'))
+  const pathRB = memoryDbPath(wsRB)
+  let idRB
+  {
+    const db = new MemoryDb(pathRB)
+    idRB = db.insert({ level: 'fact', content: '迁移前的条目', source_session: 's-old' }).id
+    for (const lv of ['soul', 'user', 'project', 'fact', 'lesson', 'topic', 'rules']) {
+      db.db.exec(`ALTER TABLE ${lv} DROP COLUMN refuted_by`)
+    }
+    db.close()
+  }
+  const dbRB = new MemoryDb(pathRB)
+  const beforeRB = dbRB.findById(idRB).row
+  check('refuted_by 迁移：补列且老数据为 null（= 从未被否决）', beforeRB.refuted_by === null && beforeRB.content === '迁移前的条目')
+  check('refuted_by 写入可用', dbRB.update('fact', idRB, { refuted_by: '0abc' }) === true && dbRB.findById(idRB).row.refuted_by === '0abc')
+  check('refuted_by 不是内容：写入不刷新 updated_at', dbRB.findById(idRB).row.updated_at === beforeRB.updated_at)
+  dbRB.close()
+  rmSync(wsRB, { recursive: true, force: true })
 }
 
 // ── 隐私倾向：privacy.enabled=true 时 memory_remember / memory_update 描述追加红线句；

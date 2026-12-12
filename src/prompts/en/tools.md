@@ -34,6 +34,7 @@
 - memory_search.out.hits.keywords: The entry's keywords (extracted by an LLM or automatically).
 - memory_search.out.hits.project: Project the entry belongs to; ""=unlabeled; globally applicable entries read "global".
 - memory_search.out.hits.updated_at: Memory timestamp (last update: when the content was last changed; being re-checked during consolidation does not count; in milliseconds).
+- memory_search.out.hits.refuted_by: Reverse pointer: which memory refuted/replaced this one (full id; only present when browsing history / status:'all'). A value means it was explicitly refuted, as opposed to simply unused.
 - memory_search.out.hits.explain: Raw BM25 keyword score (importance/recencyWeight/status are returned alongside in the same object).
 
 ### memory_find_similar
@@ -59,6 +60,7 @@
 - memory_update.param.goal: New goal sentence (topic).
 - memory_update.param.project: New project name (project/fact/lesson/rules/topic); use "global" for globally applicable information; comma-separate several projects; an empty string clears it (unlabeled).
 - memory_update.param.keywords: Keywords you choose (fix or extend them whenever you notice they are off; omitting the parameter or passing an empty array leaves the keywords untouched). A JSON array or a comma-separated string both work.
+- memory_update.param.refuted_by: Optional. Which memory refuted/replaced this one: pass its id (a short id must match exactly one entry, otherwise use the full 36-char id). Pass it together with archiving an old entry so history can tell "explicitly refuted" apart from "just unused"; pass an empty string to clear it.
 
 ### memory_project
 

@@ -39,7 +39,7 @@ II. As ferramentas de memória que você tem
 1. Adicionar uma nova memória: memory_remember
 - Obrigatórios: content / project / importance. keywords é opcional (extração automática do conteúdo da entrada; quando fornecido, deve ser um array JSON, ex. "keywords": ["login", "auth"] — nunca uma lista de itens separados por vírgulas fora do array).
 - Se ela se sobrepõe muito a uma entrada existente, mescle com update em vez de adicionar uma nova.
-- Quando você cria uma memória com memory_remember e ela substitui (derruba) uma entrada mais antiga, use o parâmetro replaces e passe os ids da entrada antiga — a ferramenta arquiva para você; sem ele, arquive as antigas você mesmo com memory_update. Deixar as duas ativas faz a recuperação entregar duas conclusões opostas.
+- Quando você cria uma memória com memory_remember e ela substitui (derruba) uma entrada mais antiga, use o parâmetro replaces e passe os ids da entrada antiga — a ferramenta arquiva para você; sem ele, arquive as antigas você mesmo com memory_update. Deixar as duas ativas faz a recuperação entregar duas conclusões opostas. Ao arquivar, passe também o refuted_by do memory_update apontando para a entrada que a substituiu, para o histórico distinguir "refutada explicitamente" de "apenas sem uso".
 - Se uma entrada existente está sobrecarregada e precisa ser dividida, dê memory_remember nas partes.
 
 2. Atualizar uma entrada existente: memory_update

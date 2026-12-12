@@ -34,6 +34,7 @@
 - memory_search.out.hits.keywords: 记忆关键词列表（LLM 提取或自动 bigram）。
 - memory_search.out.hits.project: 项目归属；""=未标记；全局信息为"全局"。
 - memory_search.out.hits.updated_at: 记忆时间戳（最后更新时间：内容最后一次被改写；整理时复查确认不算，毫秒）。
+- memory_search.out.hits.refuted_by: 反向指针：这条被哪条记忆推翻/取代（完整 id；只有查历史/status:'all' 时才有值）。有值 = 被明确否决过，区别于"只是没人再用了"。
 - memory_search.out.hits.explain: bm25 关键词原始分（importance/recencyWeight/status 随行返回，不单独描述）。
 
 ### memory_find_similar
@@ -59,6 +60,7 @@
 - memory_update.param.goal: 新目标句（topic）。
 - memory_update.param.project: 新项目名（project/fact/lesson/rules/topic）；全局信息填"全局"；多个项目用英文逗号分隔；传空字符串 = 清空归属（未标记）。
 - memory_update.param.keywords: 手动指定关键词（发现不准时主动修正/补充；不传或空数组 = 不更新关键词）。JSON 数组或逗号分隔字符串均可。
+- memory_update.param.refuted_by: 可选。这条被哪条记忆推翻/取代了：传那条的 id（短 id 须唯一命中，否则用完整 36 位）。归档旧条目时一起传，历史里就能区分"被明确否决"和"只是没人用"；传空字符串 = 清空（解除否决）。
 
 ### memory_project
 

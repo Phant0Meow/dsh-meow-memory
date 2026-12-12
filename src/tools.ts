@@ -481,6 +481,12 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
       // 内容不删，memory_update({status:'active'}) 可恢复）；找不到/命中多条 → 不猜，
       // 原名回执让模型用完整 id 重试。
       const replacesRaw = normalizeKeywords(parsed.replaces)
+      // 反向指针（v0.35.0，#140）：归档旧条目时顺手记下「被哪条取代」——逗号分隔、去重、cap 20。
+      const appendRefuted = (prev: string | null, id: string): string => {
+        const list = (prev ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+        if (!list.includes(id)) list.push(id)
+        return list.slice(-20).join(',')
+      }
       const applyReplaces = (selfId: string): { archived: string[]; replacesMissing: string[] } => {
         const archived: string[] = []
         const replacesMissing: string[] = []
@@ -493,11 +499,16 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
           const target = matches[0]
           if (target.row.id === selfId) continue // 指向刚写入/刚合并的这条：无意义
           if (target.row.status === 'archived') {
-            archived.push(target.row.id) // 幂等：已是 archived
+            // 幂等：已是 archived，但若还没记反向指针就补上（只动 refuted_by，不碰内容/时间戳）
+            if (!(target.row.refuted_by ?? '').split(',').includes(selfId)) {
+              db.update(target.level, target.row.id, { refuted_by: appendRefuted(target.row.refuted_by, selfId) })
+            }
+            archived.push(target.row.id)
             continue
           }
           const ok = db.update(target.level, target.row.id, {
             status: 'archived',
+            refuted_by: appendRefuted(target.row.refuted_by, selfId),
             ...(editCtx ? { editHistory: appendEditEvent(target.row.editHistory_infoFrom, editEventOf(editCtx, 'remember')) } : {}),
           })
           if (ok) archived.push(target.row.id)
@@ -617,6 +628,7 @@ function searchTool(dir: string): ToolDefinition {
                 project: { type: 'string', description: T('memory_search.out.hits.project') },
                 score: { type: 'number' },
                 updated_at: { type: 'number', description: T('memory_search.out.hits.updated_at') },
+                refuted_by: { type: 'string', description: T('memory_search.out.hits.refuted_by') },
                 explain: {
                   type: 'object',
                   additionalProperties: false,
@@ -634,7 +646,7 @@ function searchTool(dir: string): ToolDefinition {
         },
       },
       render: (_args, value) => {
-        const v = value as { note?: string; hits?: Array<{ id?: string; level?: string; content?: string; keywords?: unknown; project?: string | null; updated_at?: number | null; score?: number; explain?: { bm25?: number; importance?: number; recencyWeight?: number; status?: string } }> }
+        const v = value as { note?: string; hits?: Array<{ id?: string; level?: string; content?: string; keywords?: unknown; project?: string | null; updated_at?: number | null; refuted_by?: string; score?: number; explain?: { bm25?: number; importance?: number; recencyWeight?: number; status?: string } }> }
         const lines = [String(v.note ?? '')]
         for (const h of v.hits ?? []) {
           // 检索元数据视图：归属 + id + 相对时间 + 关键词（无关键词回退原文开头）；原文内容不显示。
@@ -643,7 +655,9 @@ function searchTool(dir: string): ToolDefinition {
           // 归属显示：'全局'=真全局；null=未标记（可能是数据 bug）；多值 join '/'（如 dsh/femo）。
           const proj = `${projectLabel(h.project)} : ${String(h.level ?? '')}`
           const rel = relativeTime(h.updated_at ?? null)
-          lines.push(`[${proj}] [${String(h.id ?? '')}] [${rel}] 关于：${about}`)
+          // 反向指针（v0.35.0）：归档条目被"明确否决过"时点出来，区别于"只是没人用"。
+          const ref = h.refuted_by ? `（已被 ${h.refuted_by} 取代）` : ''
+          lines.push(`[${proj}] [${String(h.id ?? '')}] [${rel}] 关于：${about}${ref}`)
           // explain=true（#51/#79）：分项得分追加一行。宿主把 render 产物作为工具结果
           // content 喂给模型（dsh-tools createSuccessResult）——只进结构化字段不渲染
           // 等于对模型不可见（#79 的报告即因此误判功能缺失）。
@@ -747,6 +761,7 @@ function searchTool(dir: string): ToolDefinition {
             project: row?.project ?? '',
             score: Math.round(h.score * 100) / 100,
             updated_at: h.updated_at ?? 0,
+            ...(row?.refuted_by ? { refuted_by: row.refuted_by } : {}), // 反向指针（v0.35.0）
             // 可解释检索（#51）：explain=true 时附分项得分。状态过滤是检索前的二值
             // 过滤、不进打分——这里补 status 字段让分解完整。
             ...(explain
@@ -915,11 +930,12 @@ function readTool(dir: string): ToolDefinition {
           created_at: { type: 'number' },
           updated_at: { type: 'number' },
           last_verified_at: { type: 'number' },
+          refuted_by: { type: 'string' },
           editHistory_infoFrom: { type: 'string' },
         },
       },
       render: (_args, value) => {
-        const v = value as { found?: boolean; ambiguous?: Array<{ id?: string; level?: string; title?: string }>; level?: unknown; title?: unknown; content?: unknown; status?: unknown; project?: unknown; goal?: unknown; editHistory_infoFrom?: unknown }
+        const v = value as { found?: boolean; ambiguous?: Array<{ id?: string; level?: string; title?: string }>; level?: unknown; title?: unknown; content?: unknown; status?: unknown; project?: unknown; goal?: unknown; refuted_by?: unknown; editHistory_infoFrom?: unknown }
         const hint = '如果你确实需要更多细节，可以直接去聊天记录里搜索相关关键词。'
         if (!v.found) return [{ type: 'text' as const, text: `未找到该记忆。${hint}` }]
         if (Array.isArray(v.ambiguous) && v.ambiguous.length > 0) {
@@ -930,6 +946,7 @@ function readTool(dir: string): ToolDefinition {
         const parts = [`[${String(v.level ?? '')}] ${String(v.title ?? '')}（${String(v.status ?? '')}）`]
         if (v.project) parts.push(`项目：${String(v.project)}`)
         if (v.goal) parts.push(`目标：${String(v.goal)}`)
+        if (typeof v.refuted_by === 'string' && v.refuted_by.length > 0) parts.push(`已被取代：${v.refuted_by}`)
         if (typeof v.editHistory_infoFrom === 'string' && v.editHistory_infoFrom.length > 0) parts.push(`editHistory: ${v.editHistory_infoFrom}`)
         parts.push(String(v.content ?? ''))
         parts.push(hint)
@@ -973,6 +990,7 @@ function readTool(dir: string): ToolDefinition {
         created_at: row.created_at,
         updated_at: row.updated_at,
         ...(row.last_verified_at ? { last_verified_at: row.last_verified_at } : {}),
+        ...(row.refuted_by ? { refuted_by: row.refuted_by } : {}),
         ...(row.editHistory_infoFrom ? { editHistory_infoFrom: row.editHistory_infoFrom } : {}),
       }
     },
@@ -1005,6 +1023,7 @@ function updateTool(dir: string, privacy: boolean): ToolDefinition {
           ],
           description: T('memory_update.param.keywords'),
         },
+        refuted_by: { type: 'string', description: T('memory_update.param.refuted_by') },
       },
     },
     output: {
@@ -1025,7 +1044,7 @@ function updateTool(dir: string, privacy: boolean): ToolDefinition {
     },
     async execute(args: unknown, exec: ToolRunContext) {
       refuseOrThrow('write', exec)
-      const parsed = args as { id?: unknown; content?: unknown; status?: unknown; importance?: unknown; goal?: unknown; project?: unknown; keywords?: unknown }
+      const parsed = args as { id?: unknown; content?: unknown; status?: unknown; importance?: unknown; goal?: unknown; project?: unknown; keywords?: unknown; refuted_by?: unknown }
       const id = typeof parsed.id === 'string' ? parsed.id.trim() : ''
       if (!id) throw new Error('memory_update: id 不能为空')
       const workspace = workspaceOf(exec)
@@ -1060,6 +1079,21 @@ function updateTool(dir: string, privacy: boolean): ToolDefinition {
         // 字符串形态经通道兜底归一后同样接受（issue #24）。
         const kw = normalizeKeywords(parsed.keywords)
         if (kw.length > 0) patch.keywords = kw
+      }
+      // 反向指针（v0.35.0，#140）：事后否决时用 refuted_by 指向"取代/推翻它的那条"。
+      // 空串 = 清空（解除否决）；短 id 必须唯一命中，歧义不猜（#62/#123 同款纪律）。
+      if (typeof parsed.refuted_by === 'string') {
+        const raw = parsed.refuted_by.trim()
+        if (raw === '') {
+          patch.refuted_by = null
+        } else {
+          const target = db.findByIdAll(raw)
+          if (target.length !== 1) {
+            throw new Error(`memory_update: refuted_by "${raw}" ${target.length === 0 ? '没有匹配的记忆' : `命中 ${target.length} 条（歧义）`}，请用完整 id 指向取代它的那条记忆`)
+          }
+          if (target[0].row.id === found.row.id) throw new Error('memory_update: refuted_by 不能指向自己')
+          patch.refuted_by = target[0].row.id // 存完整 id，读的时候不用再解前缀
+        }
       }
       // editHistory（建议三）：patch 非空才追加事件；动作=status 变更（archive/stale）
       // 或字段 patch（update），由 patch 内容判定；空 patch（"不更新"语义）无事件。

@@ -39,7 +39,7 @@ II. The memory tools you have
 1. Add a new memory: memory_remember
 - Required: content / project / importance. keywords is optional (auto-extracted from the entry content; when provided it must be a JSON array, e.g. "keywords": ["login", "auth"] — never a bare comma list).
 - If it heavily overlaps an existing entry, merge with update instead of adding a new one.
-- When you create a memory with memory_remember and it replaces (overturns) an older one, use the replaces parameter and pass the old entry's ids — the tool archives them for you; without it, archive the old entries yourself with memory_update. Leaving both active makes retrieval hand you two opposite conclusions.
+- When you create a memory with memory_remember and it replaces (overturns) an older one, use the replaces parameter and pass the old entry's ids — the tool archives them for you; without it, archive the old entries yourself with memory_update. Leaving both active makes retrieval hand you two opposite conclusions. When archiving, also pass memory_update's refuted_by pointing at the entry that replaced it, so history can tell "explicitly refuted" from "just no longer used".
 - If an existing entry is overloaded and needs splitting, memory_remember the pieces.
 
 2. Update an existing entry: memory_update

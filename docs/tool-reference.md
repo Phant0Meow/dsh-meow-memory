@@ -116,8 +116,11 @@ Returns that entry's complete metadata (keywords / status / importance / goal / 
 | `goal` | string | Goal sentence |
 | `project` | string | Project attribution |
 | `keywords` | string[] | Manually correct keywords |
+| `refuted_by` | string | Which memory refuted/replaced this one (pass it when archiving an old entry; empty string clears it) |
 
 > Two timestamps are kept apart: `updated_at` (the memory timestamp = last update) only moves when **content** (body/title/goal/status) is rewritten — changing keywords, importance or attribution does not refresh it. `last_verified_at` (last verified) is written only by consolidation, meaning "as of that moment this entry was still correct"; it does not mean the content changed. Every displayed timestamp is `updated_at`, and ordering/decay never look at `last_verified_at`.
+>
+> `replaces` automatically writes the old entries' `refuted_by` when it archives them; when you only discover later that an old entry must go, pass `memory_update(refuted_by: <new entry id>)` to record the same causality. That way browsing history (`status:'all'`) can tell "explicitly refuted" apart from "just no longer used".
 
 ---
 

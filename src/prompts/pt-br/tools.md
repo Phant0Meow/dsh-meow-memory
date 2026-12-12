@@ -34,6 +34,7 @@
 - memory_search.out.hits.keywords: As palavras-chave da entrada (extraídas por um LLM ou automaticamente).
 - memory_search.out.hits.project: Projeto ao qual a entrada pertence; ""=sem rótulo; entradas aplicáveis globalmente mostram "global".
 - memory_search.out.hits.updated_at: Timestamp da memória (última atualização: quando o conteúdo foi alterado pela última vez; ser reconferida na consolidação não conta; em milissegundos).
+- memory_search.out.hits.refuted_by: Ponteiro reverso: qual memória refutou/substituiu esta (id completo; só aparece ao navegar o histórico / status:'all'). Ter valor significa que foi refutada explicitamente, e não apenas deixada de lado.
 - memory_search.out.hits.explain: Pontuação bruta BM25 de palavras-chave (importance/recencyWeight/status voltam juntos no mesmo objeto).
 
 ### memory_find_similar
@@ -59,6 +60,7 @@
 - memory_update.param.goal: Nova frase de objetivo (topic).
 - memory_update.param.project: Novo nome de projeto (project/fact/lesson/rules/topic); use "global" para informações aplicáveis globalmente; separe vários projetos por vírgula; uma string vazia limpa o campo (sem rótulo).
 - memory_update.param.keywords: Palavras-chave que você escolhe (corrija-as ou amplie-as sempre que notar que estão erradas; omitir o parâmetro ou passar um array vazio deixa as palavras-chave intactas). Um array JSON ou uma string separada por vírgulas funcionam.
+- memory_update.param.refuted_by: Opcional. Qual memória refutou/substituiu esta: passe o id dela (um id curto precisa casar com exatamente uma entrada, senão use o id completo de 36 caracteres). Passe junto ao arquivar uma entrada antiga para o histórico distinguir "refutada explicitamente" de "apenas sem uso"; uma string vazia limpa o campo.
 
 ### memory_project
 
