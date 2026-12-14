@@ -3366,6 +3366,80 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
   rmSync(wsCw, { recursive: true, force: true })
 }
 
+// ── #142：同模型只换思考档位（主 Medium / 整理 Low）——按 DSH 0.3 的时序：claim → current() → pre-step
+{
+  const d = makeCtx()
+  await applyGateOff(d.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', delegate: { model: 'prov/main', effort: 'low' } })
+  const claimed = d.handlers['agent/inbox/claimed']
+  const status = d.handlers['agent/status']
+  const sessionEvent = d.handlers['session/event']
+  check('#142 hooks registered (claimed/status/session-event)', typeof claimed === 'function' && typeof status === 'function' && typeof sessionEvent === 'function')
+  const memoryMsg = (marker) => ({ content: [{ type: 'text', text: marker }], source: { kind: 'plugin:meow-memory' } })
+  const userMsg = { content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } }
+  let cur = { provider: 'prov', model: 'main', reasoningEffort: 'medium' }
+  const selections = []
+  const sid = 's-142a'
+  const agent = {
+    followup: () => {},
+    model: { current: () => ({ ...cur }), select: (s) => { selections.push({ ...s }); cur = { ...s } } },
+    session: { header: { id: sid, cwd: ws } },
+  }
+  const { sendMemoryTurn } = await import('./lib/index.js')
+  // 1) 入队不切档：旧实现会在 enqueue 就 select low，把主会话档位也改掉
+  sendMemoryTurn(agent, memoryMsg('[meow-memory-dream] 整理'), ws, '.dsh-meow', 'tag142')
+  check('#142 enqueue does not pre-switch effort', selections.length === 0 && cur.reasoningEffort === 'medium', JSON.stringify(selections))
+  // 2) 宿主领取整理消息这一刻才降档；路由不动
+  const mem = memoryMsg('[meow-memory-dream] 整理')
+  claimed({ agent, message: mem })
+  check('#142 claim switches effort to low, route unchanged', selections.length === 1 && cur.provider === 'prov' && cur.model === 'main' && cur.reasoningEffort === 'low', JSON.stringify(selections))
+  // 同组后续步骤重复领取不重复切
+  claimed({ agent, message: memoryMsg('[meow-memory-reflect] 反思') })
+  check('#142 repeated memory claim is a no-op while pending', selections.length === 1)
+  // 3) 整理轮结束（宿主先记 turn/end）→ 立刻还原 Medium
+  sessionEvent({ id: sid, header: { id: sid, cwd: ws } }, { type: 'turn/end', time: Date.now() })
+  check('#142 turn/end restores original effort', selections.length === 2 && cur.reasoningEffort === 'medium' && cur.provider === 'prov' && cur.model === 'main', JSON.stringify(selections.at(-1)))
+  // 4) 普通消息被领取 → 不再是整理档位
+  claimed({ agent, message: userMsg })
+  check('#142 ordinary claim keeps restored effort', cur.reasoningEffort === 'medium' && selections.length === 2)
+  sessionEvent(agent.session, { type: 'step/start', time: Date.now() })
+  // 5) 用户整理期间手动改档（High）→ 结束后以用户为准，不写回 Medium
+  claimed({ agent, message: mem })
+  check('#142 override active before manual selection', cur.reasoningEffort === 'low')
+  agent.model.select({ provider: 'prov', model: 'main', reasoningEffort: 'high' })
+  sessionEvent({ id: sid, header: { id: sid, cwd: ws } }, { type: 'turn/end', time: Date.now() })
+  check('#142 manual effort change during memory turn wins', cur.reasoningEffort === 'high', JSON.stringify(cur))
+  claimed({ agent, message: userMsg })
+  check('#142 user-picked effort survives ordinary claim', cur.reasoningEffort === 'high')
+  sessionEvent(agent.session, { type: 'step/start', time: Date.now() })
+  // 6) 没有 turn/end 的边缘情况（取消/报错）→ idle 兜底还原
+  cur = { provider: 'prov', model: 'main', reasoningEffort: 'medium' }
+  selections.length = 0
+  claimed({ agent, message: mem })
+  status({ agent, status: 'idle' })
+  check('#142 idle fallback restores original effort', selections.length === 2 && cur.reasoningEffort === 'medium', JSON.stringify(selections))
+  // 7) 同批先来整理再来普通消息 → 普通消息优先，立即还原
+  selections.length = 0
+  claimed({ agent, message: mem })
+  claimed({ agent, message: userMsg })
+  check('#142 ordinary message in same batch wins over memory override', cur.reasoningEffort === 'medium' && selections.length === 2 && selections.at(-1).reasoningEffort === 'medium', JSON.stringify(selections))
+  claimed({ agent, message: mem })
+  check('#142 later memory claim in mixed batch cannot lower effort', selections.length === 2 && cur.reasoningEffort === 'medium')
+  sessionEvent(agent.session, { type: 'step/start', time: Date.now() })
+  cur = { provider: 'prov', model: 'main' }
+  claimed({ agent, message: mem })
+  check('#142 explicit low overrides implicit effort', cur.reasoningEffort === 'low')
+  sessionEvent(agent.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } }, time: Date.now() })
+  check('#142 abort restores implicit effort', !('reasoningEffort' in cur))
+  // 8) 模型不同 → 仍走旧的整路由切换（既有 #110 行为）
+  const d2 = makeCtx()
+  await applyGateOff(d2.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', delegate: { model: 'other/model', effort: 'low' } })
+  let cur2 = { provider: 'prov', model: 'main', reasoningEffort: 'medium' }
+  const sel2 = []
+  const a2 = { followup: () => {}, model: { current: () => ({ ...cur2 }), select: (s) => { sel2.push(s); cur2 = { ...s } } }, session: { header: { id: 's-142b', cwd: ws } } }
+  sendMemoryTurn(a2, memoryMsg('[meow-memory-dream] 整理'), ws, '.dsh-meow', 'tag142b')
+  check('#142 different delegate model keeps legacy route switch', sel2.length === 1 && cur2.model === 'model' && cur2.reasoningEffort === 'low', JSON.stringify(sel2))
+}
+
 // #71：反思/dream 轮结束后的普通请求不得继承 delegate 路由。宿主把每次请求的实际路由写进
 // request/header，modelSelection 投影的 lastUsed 随之变成 delegate；插件必须还原被覆盖的主模型，
 // 且绝不覆盖用户在 dream 期间的选择（用日志里的 model/selection 事件识别）。

@@ -306,6 +306,11 @@ const config = z.object({
       /** 反思/梦境轮换用模型：留空 = 全程主模型；'provider/model'（dsh route 格式）
        *  指定 provider+model，'model' 只换 model（provider 继承主会话）。 */
       model: z.string().required(false),
+      /** 换用模型的思考档位（'inherit' = 沿用主会话；显式值 = 整理轮用该档位）。
+       *  #142：这一项此前只存在于前端默认值里、宿主 schema 未声明——设置页保存的
+       *  effort 会被 schema 丢弃（用户表现为「改完思考强度会被初始化」），而运行时
+       *  解析又明明读它。两类模型档位不同（主 Medium / 整理 Low）时必须可持久化。 */
+      effort: z.string().required(false),
     })
     .default({}),
 })
@@ -548,6 +553,12 @@ interface ModelRoute {
   provider?: string
   model?: string
   reasoningEffort?: string
+}
+
+/** #142：只解析所需能力（model.current/select + 会话头）的 agent 视图。 */
+interface EffortAgentLike {
+  model?: { current?: () => ModelRoute | undefined; select?: (selection: ModelRoute) => void }
+  session?: { header?: SessionHeaderLike }
 }
 
 /** 工作区 = 会话 cwd（项目根）；目录名 projectDir 单独下传给各模块（防双拼）。 */
@@ -1431,6 +1442,10 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   ctx.on('session/event', (session: { id?: string; header?: SessionHeaderLike }, event: { time?: number; type?: string; data?: unknown }) => {
     perfEvent()
     noteActivity()
+    // #142：同模型档位隔离的状态清理（状态在下方 delegate 段声明；未配置 delegate 时
+    // 两个容器恒空，这里只做一次 Map/Set 查询）。放在本监听内而不是另注册一个
+    // session/event —— 同一事件单监听便于沿用现有测试 harness（handlers 单槽）。
+    noteEffortEvent(session, event)
     const t = event?.type
     const sid = session?.id
     const cwd = session?.header?.cwd
@@ -2039,9 +2054,74 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       return false // cur ≠ delegate 路由 = 用户轮内改选过：不还原（#71 守卫同款）
     } catch { return false }
   }
+  // ── #142：同模型「只换思考档位」的隔离 ───────────────────────────────────────
+  // DSH 0.3: inbox.claim() → model.current() 捕获本步选择 → pre-step。
+  // 在 claim 时切档，避免入队影响当前任务，也避免 pre-step 晚于首步选择。
+  const pendingEffort = new Map<string, { agent: EffortAgentLike; main: ModelRoute }>()
+  const ordinaryBatch = new Set<string>()
+  const finishEffort = (sid: string): void => {
+    const saved = pendingEffort.get(sid)
+    if (saved === undefined) return
+    const current = saved.agent.model?.current?.()
+    // 用户在整理期间自己改过档位 → 以用户为准，不覆盖
+    if (
+      current !== undefined &&
+      current.provider === saved.main.provider &&
+      current.model === saved.main.model &&
+      current.reasoningEffort === resolved.delegate.effort
+    ) {
+      saved.agent.model?.select?.(saved.main)
+    }
+    pendingEffort.delete(sid)
+  }
+  /** 由上面的 session/event 监听调用：整理轮结束或新步骤开始即清批次标记并还原。 */
+  const noteEffortEvent = (session: { id?: string; header?: SessionHeaderLike }, event: { type?: string }): void => {
+    if (pendingEffort.size === 0 && ordinaryBatch.size === 0) return
+    const sid = session?.header?.id ?? session?.id
+    if (typeof sid !== 'string') return
+    if (event?.type === 'step/start' || event?.type === 'turn/end') ordinaryBatch.delete(sid)
+    if (event?.type === 'turn/end') finishEffort(sid)
+  }
   if (resolved.delegate.modelSpec !== undefined) {
     const spec = resolved.delegate.modelSpec
     const delegateEffort = resolved.delegate.effort
+    // #142：同模型 + 显式 effort（非 'inherit'）= 只换档位。此时路由无变化，
+    // 覆盖交给 agent/inbox/claimed，turn 入口/pre-step 不得抢先 select（见函数头注释）。
+    const sameRoute = (r: ModelRoute): boolean =>
+      r.model !== undefined && (spec.provider ?? r.provider) === r.provider && (spec.model ?? r.model) === r.model
+    const effortOnly = (r: ModelRoute | undefined): boolean =>
+      delegateEffort !== undefined && delegateEffort !== 'inherit' && r !== undefined && sameRoute(r)
+    ctx.on('agent/inbox/claimed', (payload: { agent?: EffortAgentLike; message?: { source?: unknown; content?: unknown } }) => {
+      const agent = payload?.agent
+      if (agent === undefined || typeof agent.model?.select !== 'function' || typeof agent.model?.current !== 'function') return
+      if (agent.session?.header?.origin === 'subagent') return
+      const sid = sessionIdOfAgent(agent as never)
+      if (sid === 'unknown') return
+      const content = Array.isArray(payload.message?.content) ? (payload.message.content as Array<{ type?: unknown; text?: unknown }>) : []
+      const memory = isMeowSource(payload.message?.source) &&
+        content.some((b) => b.type === 'text' && typeof b.text === 'string' && (b.text.includes(DREAM_MARKER) || b.text.includes(REFLECT_MARKER)))
+      if (!memory) {
+        ordinaryBatch.add(sid)
+        finishEffort(sid)
+        return
+      }
+      // 同批里已有普通消息，整批沿用主档位。
+      if (ordinaryBatch.has(sid) || pendingEffort.has(sid) || delegateRestore.has(sid)) return
+      const main = mainRouteOf(agent.model.current() ?? {})
+      if (!effortOnly(main)) return
+      pendingEffort.set(sid, { agent, main })
+      if (main.reasoningEffort !== delegateEffort) agent.model.select({ ...main, reasoningEffort: delegateEffort })
+      ctx.logger.info(`meow-memory: memory turn → effort override ${String(delegateEffort)} on ${main.provider}/${main.model} (#142)`)
+    })
+    // 未收到 turn/end 时，idle 兜底还原。
+    ctx.on('agent/status', (payload: { agent?: EffortAgentLike; status?: string }) => {
+      if (payload?.status !== 'idle') return
+      const agent = payload.agent
+      if (agent === undefined) return
+      const sid = sessionIdOfAgent(agent as never)
+      ordinaryBatch.delete(sid)
+      finishEffort(sid)
+    })
     // #110 复测问题 1：turn 入口 select——sendMemoryTurn 入队成功即调，第 1 步的
     // current() 就读到 delegate。main 记覆盖前的 current()（真主模型）；后续
     // pre-step/waterfall 调用走「首个完整者为准」不会覆盖它。
@@ -2049,6 +2129,9 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       if (typeof (agent as { model?: { select?: unknown } }).model?.select !== 'function') return
       const sid = sessionIdOfAgent(agent as never)
       const cur = mainRouteOf((agent as unknown as { model: { current: () => ModelRoute | undefined } }).model.current() ?? {})
+      // #142：同模型只换档位时，档位由 inbox/claimed 负责，入队阶段不切（否则首条普通
+      // 请求可能在还原前就带着整理档位发出）
+      if (pendingEffort.has(sid) || (effortOnly(cur) && !delegateRestore.has(sid))) return
       const route: ModelRoute = { provider: spec.provider ?? cur.provider, model: spec.model ?? cur.model }
       rememberOverride(sid, cur, route)
       ;(agent as unknown as { model: { select: (s: ModelRoute) => void } }).model.select(
@@ -2072,6 +2155,8 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       if (agent.session?.header?.origin === 'subagent') return next()
       const sel = payload.modelSelection as ModelRoute | undefined
       const sid = sessionIdOfAgent(agent as never)
+      // #142：本步选择已在 claim 之后捕获，这里再改档位只会让「已捕获的选择」和请求错开
+      if (pendingEffort.has(sid) || (effortOnly(sel) && !delegateRestore.has(sid))) return next()
       const events = sessionEventsOf(agent.session as never)
       if (isMemoryTaskTurn(events)) {
         const route: ModelRoute = { provider: spec.provider ?? sel?.provider, model: spec.model ?? sel?.model }
