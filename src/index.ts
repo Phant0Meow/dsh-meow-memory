@@ -715,6 +715,14 @@ export function isReviewOverflowResult(data: unknown): boolean {
   return /auto-review/i.test(text) && (isContextWindowError('', text) || /CONTEXT_WINDOW_EXCEEDED/i.test(text))
 }
 
+/** #145：反思欠账最多拖多久——常驻/挂死的子代理不至于让这个会话从此不自动反思。 */
+export const REFLECT_DEFER_MAX_MS = 30 * 60_000
+
+/** #145：欠账是否已拖过上限（纯函数便于测试）。 */
+export function reflectDeferExpired(deferredAt: number, now: number, maxMs: number = REFLECT_DEFER_MAX_MS): boolean {
+  return now - deferredAt > maxMs
+}
+
 /** apply 包装：错误落盘（homedir/.dsh-meow/apply-error.log），排查 fiber 启动失败。 */
 export async function apply(ctx: Context, config: unknown): Promise<void> {
   try {
@@ -1941,6 +1949,26 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   // ——不会像布尔闩那样在「排了却没跑」时永久卡死。载荷无 turn 的宿主退回旧行为。
   const reflectQueuedTurn = new Map<string, number>()
   const MAX_REFLECT_TRACKED = 512
+  // #145：子代理树还在跑时不起反思，改记一笔「欠一次」。DSH 的 subagent / subagent_fork
+  // 工具立即返回：主轮先结束并触发 turn-stopping，子代理在后台继续——此时排出来的反思
+  // 轮会与还在工作的子代理交错，而且只看到半截任务（报告人 5 天 17 次自动反思有 10 次
+  // 如此）。欠账在之后每个主轮结束时复核：子代理树已空 → 立即补做（不再要求重新凑满
+  // reflectTurns）；仍忙 → 继续挂着；拖过 REFLECT_DEFER_MAX_MS 仍忙 → 照付。
+  // 值 = 欠账记下的时刻（ms），只记一次不累加。读不到 subagents 服务的宿主走旧逻辑。
+  const reflectDeferred = new Map<string, number>()
+  /** 子代理树里还没结算的成员数（启动中 / 在跑 / 在停 / 带未处理输入的驻留；根不占名额，
+   *  结算即归还——rc.4 dsh-subagent `manager.capacityOf` 实证）。读不到服务 / 抛错（如
+   *  agent 不是活体）→ null，调用方按旧逻辑放行。 */
+  const subagentTreeRunning = (agent: unknown): number | null => {
+    try {
+      const svc = typeof ctx.get === 'function' ? (ctx.get('subagents') as { capacityOf?: unknown } | undefined) : undefined
+      if (typeof svc?.capacityOf !== 'function') return null
+      const running = Number((svc as { capacityOf: (caller: unknown) => { running?: unknown } }).capacityOf(agent)?.running)
+      return Number.isFinite(running) && running > 0 ? running : 0
+    } catch {
+      return null // fail-open：按旧逻辑（不看子代理）
+    }
+  }
 
   ctx.on('agent/turn-stopping', ({ agent, turn }) => {
     try {
@@ -2030,18 +2058,45 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     const { sawToolCall, lastToolName, sawReflect, turnText } = scanTurn(sessionEventsOf(agent.session))
     if (sawReflect) {
       reflectQueuedTurn.delete(sidTs) // 本 turn 已反思过（含反思轮自身结束）：排队痕迹用完即清
+      reflectDeferred.delete(sidTs) // 欠的反思真跑过了：清账（#145）
       return
     }
     // 本 turn 已经排过一条（followup 排在 next-turn，事件流里还看不见）→ 不再重复排（issue #19）
     if (turn !== undefined && reflectQueuedTurn.get(sidTs) === turn) return
-    if (!sawToolCall) return // 纯聊天轮，不反思
-    if (lastToolName !== undefined && lastToolName.startsWith('memory_')) return // 已主动记忆
-    if (consecutiveToolSteps(sessionEventsOf(agent.session)) < resolved.reflectTurns) return // 单任务内连续工具 step 不足
+    const volunteered = lastToolName !== undefined && lastToolName.startsWith('memory_')
+    const deferredAt = reflectDeferred.get(sidTs)
+    if (deferredAt === undefined) {
+      if (!sawToolCall) return // 纯聊天轮，不反思
+      if (volunteered) return // 已主动记忆
+      if (consecutiveToolSteps(sessionEventsOf(agent.session)) < resolved.reflectTurns) return // 单任务内连续工具 step 不足
+    } else if (volunteered) {
+      reflectDeferred.delete(sidTs) // 补做轮里 AI 已主动记忆 → 欠账视作已还（#145）
+      return
+    }
+    // #145：子代理树还有没结算的成员 → 本轮不排反思。欠账只在首次达标时记一笔（不累加），
+    // 已有欠账的轮不再要求凑满 reflectTurns；欠账拖过上限仍忙 → 照付，免得常驻/挂死的
+    // 子代理把这个会话的自动反思长期挡掉。
+    const running = subagentTreeRunning(agent)
+    if (running !== null && running > 0 && (deferredAt === undefined || !reflectDeferExpired(deferredAt, Date.now()))) {
+      if (deferredAt === undefined) {
+        reflectDeferred.set(sidTs, Date.now())
+        // 进程级 Map 兜底上限：只保最近 MAX_REFLECT_TRACKED 个会话（Map 保留插入序）。
+        while (reflectDeferred.size > MAX_REFLECT_TRACKED) {
+          const oldest = reflectDeferred.keys().next().value
+          if (oldest === undefined) break
+          reflectDeferred.delete(oldest)
+        }
+        ctx.logger.info(`meow-memory: reflect deferred: subagent tree busy (running=${running}) sid=${shortSessionId(sidTs)} (#145)`)
+        try { appendFileSync(join(ws, resolved.projectDir, 'dream-debug.log'), `[${new Date().toISOString()}] reflect defer sid=${shortSessionId(sidTs)} running=${running} turn=${turn ?? 'none'} (#145)\n`) } catch { /* 日志失败不阻塞 */ }
+      }
+      return
+    }
     const message = buildReflectMessage(ws, turnText, resolved.projectDir)
     // 反思任务送主会话独立新轮（v0.24 拍板进主会话；2026-09-10 起走 followup 另起
     // 一轮——steer 延续同 turn 会把 AI 的工作汇报顶成中间步骤，见 sendMemoryTurn）。
     // 换模型由下方 agent/request waterfall 承接——本 turn 带 REFLECT_MARKER 时自动覆盖模型。
     if (sendMemoryTurn(agent, message, ws, resolved.projectDir, `reflect sid=${shortSessionId(sidTs)}`)) {
+      if (deferredAt !== undefined) reflectDeferred.delete(sidTs) // 欠账已付（发送成功才算）
       if (turn !== undefined) {
         reflectQueuedTurn.set(sidTs, turn)
         // 进程级 Map 兜底上限：只保最近 MAX_REFLECT_TRACKED 个会话（Map 保留插入序）。
@@ -2051,7 +2106,9 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           reflectQueuedTurn.delete(oldest)
         }
       }
-      ctx.logger.info(`meow-memory: reflect sent as standalone turn after ${resolved.reflectTurns}+ tool turns`)
+      ctx.logger.info(deferredAt === undefined
+        ? `meow-memory: reflect sent as standalone turn after ${resolved.reflectTurns}+ tool turns`
+        : `meow-memory: reflect sent as deferred turn sid=${shortSessionId(sidTs)} running=${running ?? 'n/a'} waited=${Math.round((Date.now() - deferredAt) / 1000)}s (#145)`)
     } else {
       ctx.logger.warn('meow-memory: reflect 发送失败（本轮不反思，下轮重试）')
     }

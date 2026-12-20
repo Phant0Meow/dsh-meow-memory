@@ -3186,6 +3186,127 @@ const agent19b = {
 stopping({ agent: agent19b, turn: 43, signal: new AbortController().signal })
 check('issue#19 反思轮自身结束不再排', steered19b.length === 0, `got ${steered19b.length}`)
 
+// ── #145 子代理树还在跑时反思记「欠账」，空闲后补做 ───────────────────────────
+// DSH 的 subagent / subagent_fork 工具立即返回：主轮先结束并触发 turn-stopping，子代理
+// 在后台继续——此时排出来的反思轮与还在工作的子代理交错。宿主 subagents.capacityOf(agent)
+// （rc.4 实证：{ running, limit }，子代理结算即归还名额）running > 0 → 不排、记欠账；
+// 之后任一主轮结束时树已空 → 立即补做（不再要求凑满 reflectTurns）。读不到服务/抛错 →
+// 旧逻辑。上面「steer after 7 consecutive tool steps」那组用的 mock ctx 没有 get，
+// 同时覆盖「宿主没有 ctx.get → 旧逻辑」。
+{
+  const { reflectDeferExpired, REFLECT_DEFER_MAX_MS } = await import('./lib/index.js')
+  check('#145 欠账上限 30 分钟', REFLECT_DEFER_MAX_MS === 30 * 60_000)
+  check('#145 未到上限不算过期', reflectDeferExpired(1000, 1000 + 30 * 60_000) === false)
+  check('#145 过了上限算过期', reflectDeferExpired(1000, 1000 + 30 * 60_000 + 1) === true)
+
+  const tree = { running: 0, throws: false }
+  const svc = { lastCaller: undefined, capacityOf: (caller) => { svc.lastCaller = caller; if (tree.throws) throw new Error('agent has no active runtime owner'); return { running: tree.running, limit: 8 } } }
+  const logs145 = []
+  const c145 = makeCtx()
+  const realGet = (name) => (name === 'subagents' ? svc : undefined)
+  c145.ctx.get = realGet
+  c145.ctx.logger.info = (m) => logs145.push(String(m))
+  await applyGateOff(c145.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh' })
+  const stop145 = c145.handlers['agent/turn-stopping']
+  const steps = (n, text = '干活') => [events.turnStart(), events.userMsg(text), ...Array.from({ length: n }, () => events.assistantWithTool('bash'))]
+  const mk145 = (id) => {
+    const sent = []
+    const agent = { session: { header: { cwd: ws, id }, events: [] }, steer: (m) => sent.push(m) }
+    return { agent, sent, end: (evs, turn) => { agent.session.events = evs; stop145({ agent, turn, signal: new AbortController().signal }) } }
+  }
+  const isReflect = (m) => m.content.some((b) => b.type === 'text' && b.text.includes('记忆反思'))
+
+  // 报告人现场：T16 七步达标、子代理还在跑 → 不排；T17 子代理回报轮只有 3 步、树已空 → 立即补发
+  const a = mk145('s145a')
+  tree.running = 3
+  a.end(steps(7), 16)
+  check('#145 达标但子代理树还在跑 → 不排反思', a.sent.length === 0, `got ${a.sent.length}`)
+  check('#145 capacityOf 收到的是主会话 agent', svc.lastCaller === a.agent)
+  check('#145 记欠账有日志', logs145.some((m) => m.includes('reflect deferred') && m.includes('running=3')))
+  const dbg145 = readFileSync(join(ws, '.dsh-meow', 'dream-debug.log'), 'utf8')
+  check('#145 欠账落 dream-debug.log（真机可查）', dbg145.includes('reflect defer sid=') && dbg145.includes('running=3') && dbg145.includes('(#145)'))
+  tree.running = 0
+  a.end(steps(3, '子代理完成通知'), 17)
+  check('#145 子代理树空闲后的主轮结束 → 补发（不足 7 步也补）', a.sent.length === 1 && isReflect(a.sent[0]), `got ${a.sent.length}`)
+  check('#145 补发日志带等待时长', logs145.some((m) => m.includes('reflect sent as deferred turn') && m.includes('waited=')))
+  stop145({ agent: a.agent, turn: 17, signal: new AbortController().signal })
+  check('#145 同一收尾窗口再触发不重复补发（发送成功即清账）', a.sent.length === 1, `got ${a.sent.length}`)
+  a.end(steps(3, '继续'), 18)
+  check('#145 欠账已清 → 之后恢复按 reflectTurns 计数', a.sent.length === 1, `got ${a.sent.length}`)
+
+  // 树一直忙 → 欠账继续挂着，空了才补
+  const b = mk145('s145b')
+  tree.running = 2
+  b.end(steps(7), 1)
+  tree.running = 1
+  b.end(steps(3), 2)
+  check('#145 树仍忙 → 欠账继续挂着', b.sent.length === 0, `got ${b.sent.length}`)
+  tree.running = 0
+  b.end(steps(1, '后台任务完成'), 3)
+  check('#145 树空了才补发', b.sent.length === 1 && isReflect(b.sent[0]), `got ${b.sent.length}`)
+
+  // 不达标的轮不记欠账（欠账只来自本来就该反思的轮）
+  const c = mk145('s145c')
+  tree.running = 5
+  c.end(steps(3), 1)
+  tree.running = 0
+  c.end(steps(3), 2)
+  check('#145 不达标的轮不记欠账（树忙树闲都一样）', c.sent.length === 0, `got ${c.sent.length}`)
+
+  // 补做轮里 AI 已主动记忆 → 欠账视作已还（同「已主动记忆」守卫的口径）
+  const f = mk145('s145f')
+  tree.running = 1
+  f.end(steps(7), 1)
+  tree.running = 0
+  f.end([...steps(2), events.assistantWithTool('memory_remember')], 2)
+  check('#145 补做轮里 AI 已主动记忆 → 欠账视作已还', f.sent.length === 0, `got ${f.sent.length}`)
+  f.end(steps(3), 3)
+  check('#145 已还的欠账不再补', f.sent.length === 0, `got ${f.sent.length}`)
+
+  // 反思真跑过 → 欠账清零
+  const g = mk145('s145g')
+  tree.running = 1
+  g.end(steps(7), 1)
+  tree.running = 0
+  g.end([...steps(3), events.userMsg('[meow-memory-reflect] 反思任务', { kind: 'plugin', plugin: 'meow-memory' })], 2)
+  check('#145 反思真跑过 → 欠账清零', g.sent.length === 0, `got ${g.sent.length}`)
+  g.end(steps(3), 3)
+  check('#145 清零后不补', g.sent.length === 0, `got ${g.sent.length}`)
+
+  // 欠账拖过上限仍忙 → 照付（常驻/挂死的子代理不至于让会话从此不反思）
+  const h = mk145('s145h')
+  tree.running = 1
+  h.end(steps(7), 1)
+  const realNow = Date.now
+  Date.now = () => realNow() + 31 * 60_000
+  try { h.end(steps(3), 2) } finally { Date.now = realNow }
+  check('#145 欠账拖过 30 分钟仍忙 → 照付', h.sent.length === 1 && isReflect(h.sent[0]), `got ${h.sent.length}`)
+
+  // 用户按停止的轮不补发（同「不反思」口径），欠账保留到下一个主轮结束
+  const i = mk145('s145i')
+  tree.running = 1
+  i.end(steps(7), 1)
+  tree.running = 0
+  i.end([...steps(3), { type: 'turn/end', data: { reason: { kind: 'aborted' } } }], 2)
+  check('#145 用户中止的轮不补发（欠账保留）', i.sent.length === 0, `got ${i.sent.length}`)
+  i.end(steps(2), 3)
+  check('#145 中止后的下一个主轮结束再补', i.sent.length === 1, `got ${i.sent.length}`)
+
+  // 宿主没有 subagents 服务 / capacityOf 抛错 → fail-open，旧逻辑照常
+  c145.ctx.get = () => undefined
+  tree.running = 9
+  const d = mk145('s145d')
+  d.end(steps(7), 1)
+  check('#145 读不到 subagents 服务 → 旧逻辑照常反思', d.sent.length === 1, `got ${d.sent.length}`)
+  c145.ctx.get = realGet
+  tree.throws = true
+  const e = mk145('s145e')
+  e.end(steps(7), 1)
+  check('#145 capacityOf 抛错 → fail-open 照常反思', e.sent.length === 1, `got ${e.sent.length}`)
+  tree.throws = false
+  tree.running = 0
+}
+
 // 跨 turn 不算：前面 turn 的工具不累计进当前 turn
 const acrossTurns = [events.turnStart(), events.userMsg('干活1'), events.assistantWithTool('bash'), events.turnStart(), events.userMsg('干活2'), events.assistantWithTool('bash')]
 check('consecutiveToolSteps only current turn', (await import('./lib/index.js')).consecutiveToolSteps(acrossTurns) === 1)

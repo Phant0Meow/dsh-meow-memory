@@ -83,7 +83,7 @@ Changing it migrates the old directory automatically (same-volume move / cross-v
 | `titleMax` | number 10–200 | `40` | Guide title truncation length |
 | `profileMax` | number ≥0 | `0` | First-turn profile entry cap: soul + user form one pool ranked by importance (ties by update time, newest first); keep the top N (`0` = unlimited, default, current behavior). Profile layers only — the design-principles section is unaffected; trimmed entries stay reachable via memory_search (pass level explicitly). **Consumed at injection time; a change needs a reload** |
 | `reflect` | bool | `true` | Whether to auto-inject reflection after a ReAct task ends |
-| `reflectTurns` | number 1–500 | `7` | Consecutive tool steps within one task before reflection triggers at its end |
+| `reflectTurns` | number 1–500 | `7` | Consecutive tool steps within one task before reflection triggers at its end. If subagents are still running in the background when the task ends, reflection is deferred (remembered as owed) and runs at the end of the first main turn after they have all finished — at most 30 minutes later (#145) |
 | `reinject` | bool | `true` | Whether to re-inject the long-term memory block after context compaction lands (#127). Users running third-party compactors that cut frequently (many small cuts, each triggering a full re-injection — net loss measured at ~177k tokens) can turn this off to stop the bleeding; the cost: a large official compaction will also no longer restore the block. **Consumed at injection time; changes apply live** |
 
 ### Language
