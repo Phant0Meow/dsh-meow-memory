@@ -142,6 +142,8 @@ Row targeting also needs **zero dsh changes**: it reads the React 18 fiber (`__r
 
 Data flows through a page-wide shared **60s polling diff** (v0.23.0 connection-pool fix, replacing the former SSE stream): one GET each against `/meow-memory/dreamed-sessions` and `/meow-memory/skip-dreams`; `state:'dreaming'` when a dream starts, `state:'dreamed'` when it finishes, `state:'active'` when a session gets new activity, and `state:'skip'/'unskip'` when the skip flag flips; the client reconciles once on mount.
 
+The **"Memory participation"** entry in the session row "…" menu (since v0.38.0): when the host provides the official `contextMenus` service, it registers as a native `target='session'`, `order=550` contribution with a `children` submenu (four participation modes, the current one checked) — the same mechanism as the built-in "Open in app", no more host DOM cloning. Older hosts (no menu service) fall back to DOM injection plus the plugin-owned popover. Both surfaces share one gate cache (`client-memory-scope.ts`); picking a child posts `POST /meow-memory/skip-dreams { sessionId, scope }` to write both gates atomically (when an old host route replies without `scope`, the client falls back to per-field `{ field, value }` writes to make both gates right).
+
 ---
 
 ## 13. Why the global marker follows the language

@@ -49,6 +49,9 @@ export const UI_KEYS = [
   'part.panel.consolidate',
   'part.panel.on',
   'part.panel.off',
+  // session row "…" menu: official submenu mode switch feedback (v0.38.0)
+  'part.modeDone',
+  'part.modeFailed',
   // settings tab
   'settings.title',
   'settings.summary',

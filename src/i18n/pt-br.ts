@@ -53,6 +53,8 @@ export const ptBr: Record<UiKey, string> = {
   'part.panel.consolidate': 'Consolidação automática (reflect + dream)',
   'part.panel.on': 'Ativa',
   'part.panel.off': 'Inativa',
+  'part.modeDone': 'Participação de memória alterada para "{mode}"',
+  'part.modeFailed': 'Falha ao alterar a participação de memória, tente novamente',
 
   // ── aba de configurações ──────────────────────────────────────────────────
   'settings.title': 'Meow memory',

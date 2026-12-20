@@ -36,7 +36,7 @@ import { applyDelegateNotices, computeDelegateNotices, startDelegateStateSync, o
 import { chatFlows, flowElements } from './client-conversation-dom.ts'
 import { foldMutationMatters } from './client-fold-observer.ts'
 import { startDreamIconManager } from './client-dream-icon.ts'
-import { startDreamSkipManager } from './client-dream-skip.ts'
+import { startParticipationMenu } from './client-participation-menu.ts'
 import { startMenuDreamFace } from './client-menu-dream.ts'
 import { installTrustMenu } from './client-trust-menu.ts'
 import { applySettingsPage } from './settings-page.ts'
@@ -997,8 +997,9 @@ export function apply(ctx: any): () => void {
   safePush('dream 图标', startDreamIconManager)
   // delegate 打点气泡的 dream 状态同步（SSE）：dream 完成时气泡「处理中…」→「已完成 ✓」。
   safePush('delegate 气泡同步', startDelegateStateSync)
-  // 会话「…」菜单「跳过梦境整理记忆」toggle（v0.16.0）：同上独立启动，静默降级。
-  safePush('dream 跳过菜单', startDreamSkipManager)
+  // 会话行「…」菜单「记忆参与」：宿主有 contextMenus 时是官方子菜单（四态单选，
+  // 带向右箭头），没有时退回 DOM 注入 + 面板（v0.16.0 起的降级面）。
+  safePush('记忆参与菜单', () => startParticipationMenu(ctx))
   // 指令菜单 dream 行换官方脸（0.1.7 菜单 DOM 装饰；0.1.6 菜单结构不同天然不命中）。
   safePush('菜单 dream 脸', startMenuDreamFace)
   // 工作区行「…」菜单「信任记忆库」（#64 信任门唯一手动入口；contextMenus 官方菜单

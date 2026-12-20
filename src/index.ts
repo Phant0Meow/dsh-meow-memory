@@ -845,6 +845,26 @@ export function workspaceDisabledMatch(list: readonly string[], ws: string): boo
   return list.some((p) => normalizeWorkspacePath(p) === n)
 }
 
+/** 门控档位补丁：一次写多档时各档的目标值（缺省的档不动）。 */
+export type ScopePatch = Partial<Record<'dream' | 'inject' | 'write', boolean>>
+
+/**
+ * 校验 POST /meow-memory/skip-dreams 的 { scope } 形态（v0.38.0 子菜单切模式：两档
+ * 一次写完）：必须是对象，各档取值必须是布尔，且至少给一档。
+ * @returns 通过校验的补丁；形状不对返回 null（调用方回 400）。导出供测试直调。
+ */
+export function parseScopePatch(scope: unknown): ScopePatch | null {
+  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) return null
+  const patch: ScopePatch = {}
+  for (const field of ['dream', 'inject', 'write'] as const) {
+    const value = (scope as Record<string, unknown>)[field]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') return null
+    patch[field] = value
+  }
+  return Object.keys(patch).length === 0 ? null : patch
+}
+
 /** 活配置读取器：源引用变化（或首次读取/节流窗口过后）才重新 resolveConfig，
  *  其余读取返回同一缓存对象（引用稳定，调用方可做 identity 比较）。导出供测试直调。 */
 export function liveConfigReader(patch: unknown, getSource: () => Record<string, unknown> | undefined, minIntervalMs: number): () => ResolvedConfig {
@@ -2439,7 +2459,10 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       // 记忆参与门控（v0.16.0 跳过 dream → v0.30.0 三档门控，issue #38 的数据面）：
       //    - GET  /meow-memory/skip-dreams → { sessionIds, scopes }（全部已知工作区
       //      合并；scopes = 每窗口三档明细，sessionIds 保留旧客户端的 dream 档子集）；
-      //    - POST /meow-memory/skip-dreams { sessionId, field, value }（三档）或
+      //    - POST /meow-memory/skip-dreams { sessionId, scope: { inject?, dream?, write? } }
+      //      （v0.38.0 会话菜单子菜单：切模式两档一次写完，原子；响应带写后的
+      //      scope，客户端据此识别新路由）或
+      //      { sessionId, field, value }（三档任一，v0.30.0 面板）或
       //      { sessionId, skip }（旧形态 = dream 档），写库后经既有事件通道推
       //      skip/unskip（dream 档，图标旧通道兼容）+ scope 明细（面板/新客户端）；
       //      同实例多标签页即时同步，跨实例靠重连对账补齐——与 dream 图标同一限制）。
@@ -2450,10 +2473,31 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           void (async () => {
             try {
               if ((req as { method?: string }).method === 'POST') {
-                const body = await readJsonBody(req) as { sessionId?: unknown; skip?: unknown; field?: unknown; value?: unknown }
+                const body = await readJsonBody(req) as { sessionId?: unknown; skip?: unknown; field?: unknown; value?: unknown; scope?: unknown }
                 const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
                 if (sessionId.length === 0) return writeJson(res, 400, { ok: false, error: 'sessionId required' })
-                // 双形态：{ sessionId, skip }（v0.16.0 旧客户端）= dream 档；
+                const ws = await resolveWorkspaceForSession(ctx, sessionId)
+                if (ws === null) return writeJson(res, 404, { ok: false, error: 'unknown session (no workspace)' })
+                const db = getDb(ws, resolved.projectDir)
+                // v0.38.0 子菜单切模式：{ sessionId, scope } 多档一次写完。响应带写后的
+                // 完整 scope（客户端用它的存在与否区分新宿主 / 只认 field 的旧宿主）。
+                if (body.scope !== undefined) {
+                  const patch = parseScopePatch(body.scope)
+                  if (patch === null) return writeJson(res, 400, { ok: false, error: 'scope must be an object of boolean dream|inject|write fields' })
+                  const before = db.getMemoryScope(sessionId)
+                  for (const field of ['dream', 'inject', 'write'] as const) {
+                    if (patch[field] !== undefined) db.setMemoryScopeField(sessionId, field, patch[field])
+                  }
+                  const after = db.getMemoryScope(sessionId)
+                  for (const field of ['dream', 'inject', 'write'] as const) {
+                    if (after[field] === before[field]) continue
+                    if (field === 'dream') broadcast.broadcast(sessionId, after[field] ? 'skip' : 'unskip') // dream 图标旧通道
+                    broadcast.broadcastScope(sessionId, field, after[field]) // 面板/新客户端通道
+                  }
+                  ctx.logger.info(`meow-memory: memory scope patch ${JSON.stringify(patch)} for ${shortSessionId(sessionId)}`)
+                  return writeJson(res, 200, { ok: true, scope: after })
+                }
+                // 旧形态：{ sessionId, skip }（v0.16.0 旧客户端）= dream 档；
                 // { sessionId, field, value }（v0.30.0 面板）= 三档任一。
                 let field: 'dream' | 'inject' | 'write' = 'dream'
                 let value = body.skip === true
@@ -2464,9 +2508,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
                   field = body.field
                   value = body.value === true
                 }
-                const ws = await resolveWorkspaceForSession(ctx, sessionId)
-                if (ws === null) return writeJson(res, 404, { ok: false, error: 'unknown session (no workspace)' })
-                getDb(ws, resolved.projectDir).setMemoryScopeField(sessionId, field, value)
+                db.setMemoryScopeField(sessionId, field, value)
                 if (field === 'dream') broadcast.broadcast(sessionId, value ? 'skip' : 'unskip') // dream 图标旧通道
                 broadcast.broadcastScope(sessionId, field, value) // 面板/新客户端通道
                 ctx.logger.info(`meow-memory: memory scope ${field}=${value ? 'on' : 'off'} for ${shortSessionId(sessionId)}`)

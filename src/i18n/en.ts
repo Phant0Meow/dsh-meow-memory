@@ -62,6 +62,8 @@ export const en: Record<UiKey, string> = {
   'part.panel.consolidate': 'Auto consolidation (reflect + dream)',
   'part.panel.on': 'On',
   'part.panel.off': 'Off',
+  'part.modeDone': 'Memory participation switched to "{mode}"',
+  'part.modeFailed': 'Failed to switch memory participation, please retry',
 
   // ── settings tab ──────────────────────────────────────────────────────────
   'settings.title': 'Meow memory',

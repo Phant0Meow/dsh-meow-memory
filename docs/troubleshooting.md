@@ -95,7 +95,14 @@ Type `/dream` in the composer to start consolidating this window immediately (sa
 
 ### One window should not be auto-consolidated
 
-Open the "…" menu on that session's sidebar row and click **"跳过梦境整理记忆" (skip dream consolidation)**; click **"取消跳过梦境整理记忆" (un-skip)** to restore. Skipped windows are never picked up by the idle timer again (while `/dream` and `memory_dream` keep working), and their session row shows a **muted-gray "moon with slash" icon** at a glance. The skip flag persists across restarts and stays consistent across both instances (shared memory database).
+Open the "…" menu on that session's sidebar row and pick from the **"Memory participation ▸"** submenu (four modes, the current one carries a ✓):
+
+- **All on**: auto-injection and auto-consolidation both on (default);
+- **No auto-injection**: stop reading (first-turn snapshot, per-turn hits, post-compaction re-injection, search/read all off); consolidation keeps running;
+- **No auto-consolidation**: memory is still injected and used, but no automatic reflection / dream;
+- **Tools only**: neither auto-injection nor auto-consolidation; memory is touched only when the model calls `memory_*` tools itself.
+
+Manual `/dream` and `memory_dream` still work in "No auto-consolidation" and "Tools only"; those sessions show a **muted-gray "moon with slash" icon** in the session list at a glance. The choice persists across restarts and stays consistent across both instances (shared memory database). Older DSH hosts without the official menu service fall back to the legacy panel (click "Memory participation" to open the two-switch popover).
 
 ### What do the session-list icons mean?
 
@@ -103,7 +110,7 @@ Open the "…" menu on that session's sidebar row and click **"跳过梦境整�
 |---|---|
 | **Pale-yellow crescent moon 🌙** | dream has consolidated this session's memory and there has been no new conversation since |
 | **White→gold breathing moon** | a dream turn is running (sits to the left of dsh's status dots so it cannot be mistaken for normal work) |
-| **Muted-gray "moon with slash"** | this session's dream consolidation is skipped (un-skipping falls back automatically) |
+| **Muted-gray "moon with slash"** | this session's "Memory participation" is set to no auto-consolidation (falls back automatically on "All on") |
 
 Priority: **breathing > skipped > crescent**. New activity removes the icon.
 

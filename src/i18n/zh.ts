@@ -51,6 +51,8 @@ export const zh: Record<UiKey, string> = {
   'part.panel.consolidate': '自动整理（反思、梦境）',
   'part.panel.on': '打开',
   'part.panel.off': '关闭',
+  'part.modeDone': '记忆参与已切换为「{mode}」',
+  'part.modeFailed': '切换记忆参与模式失败，请重试',
 
   // ── 设置页 ────────────────────────────────────────────────────────────────
   'settings.title': '喵记忆',

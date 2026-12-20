@@ -2,35 +2,46 @@
  * meow-memory — 会话菜单「记忆参与」门控（client 端，v0.16.0 跳过 dream → v0.30.0
  * 三档门控 + 面板交互，issue #38/#28）。
  *
- * 目标：左侧会话行「…」菜单里保留一项「记忆参与」（带状态后缀），点击弹出一个
- * 插件自有 DOM 面板（不是子菜单——不赌宿主 Menu 组件的嵌套支持），内含三档独立
- * 开关 + 预设按钮：
+ * v0.38.0 起本模块是**旧宿主降级面**：宿主有 contextMenus 菜单服务时走官方子菜单
+ * （client-participation-menu.ts，带向右箭头、四态单选）；拿不到菜单服务的老 DSH
+ * 才落到这里——左侧会话行「…」菜单里保留一项「记忆参与」（带状态后缀），点击弹出
+ * 一个插件自有 DOM 面板，内含两个开关：
  *   - 停止读入（skip_inject）：首轮快照/每轮命中/压缩重注入/search+read 等读入口全关；
  *   - 跳过整理（skip_dream）：自动 dream 与自动 reflect 都不触发（手动 /dream 仍可用，
- *     「手动=明确意愿」的既定设计不变；v0.16.0 的「跳过梦境整理记忆」是本档的子集）；
- *   - 停止写入（skip_write）：普通轮的 memory_remember/update 拒绝；整理轮写入跟随
- *     整理档（写档单独关而整理开着时，整理轮写入不受影响——否则整理白跑）。
- * 预设：参与（全开）/ 免打扰（只停读入）/ 退出（全关）。
- * 工作区级停用（#28）是配置侧硬开关（disabledWorkspaces），面板不覆盖它。
+ *     「手动=明确意愿」的既定设计不变；v0.16.0 的「跳过梦境整理记忆」是本档的子集）。
+ * 写档（skip_write）不在面板露出：普通轮的 memory_remember/update 拒绝；整理轮写入
+ * 跟随整理档——仅工作区停用（#28，配置侧硬开关 disabledWorkspaces）与存量数据生效。
  *
  * 注入方式（零 dsh 改动，与 v0.18.0 相同）：dsh Rows.tsx 在菜单打开期间给行挂
  * menuOpen 类 → 读行 fiber key 得 session id；MutationObserver 双路注入 + 防抖自愈；
  * cloneNode 模板像素级对齐本体菜单。点击 capture+stopPropagation：React 委托不会
  * 误触发原生三项；面板打开期间把菜单 portal 暂时隐藏（visibility），关面板恢复。
  *
- * 数据同步：启动 GET 全量对账（scopes 三档明细）+ 订阅共享轮询 diff 的 scope 事件
- * （同实例多标签页即时同步；跨实例浏览器标签靠重连对账补齐）。已知限制：键盘
- * ↑↓ 导航只走 React 受管的原生三项（v0.16.0 起不变）。
+ * 数据同步走共享门控缓存 client-memory-scope.ts（启动对账 + 共享轮询增量）；
+ * 本模块只订阅缓存变化刷新已注入项与面板。已知限制：键盘 ↑↓ 导航只走 React
+ * 受管的原生三项（v0.16.0 起不变）。
  */
 
 import { MOON_SVG, readSessionId } from './client-dream-icon.ts'
-import { subscribeDreamEvents } from './client-dream-events.ts'
+import {
+  SCOPE_ROUTE,
+  participationLabel,
+  participationState,
+  readScope,
+  startScopeSync,
+  subscribeScopeChanges,
+  writeScopeField,
+} from './client-memory-scope.ts'
+import type { MemoryScope, ParticipationState } from './client-memory-scope.ts'
 import { registerUiReplayer } from './client-i18n-replay.ts'
 import { t } from './i18n/index.js'
 import type { UiKey } from './i18n/index.js'
 
 /** 测试接点：界面语言（生产代码读 DSH locale 服务）。 */
 export { setUiLocaleForTest, getUiLocale } from './i18n/index.js'
+/** 状态汇总与文案已迁到 client-memory-scope.ts；这里转出，旧调用点与测试不动。 */
+export { participationLabel, participationState }
+export type { MemoryScope, ParticipationState }
 
 /** 注入项标记属性（清理与幂等锚点；data-meow-session-id 记录绑定会话）。 */
 export const SKIP_ITEM_ATTR = 'data-meow-skip-item'
@@ -52,37 +63,6 @@ export const SESSION_ROW_SEL = '[role="treeitem"][class*="_sessionRow"]'
 export const MENU_OPEN_ROW_SEL = '[role="treeitem"][class*="_sessionRow"][class*="_menuOpen"]'
 /** 点击→菜单挂载的判定窗口（ms；仅作 menuOpen 锚点失效时的兜底）。 */
 const MENU_WINDOW_MS = 1500
-
-/** 三档门控状态：dream=跳过整理 / inject=停止读入 / write=停止写入。 */
-export interface MemoryScope {
-  dream: boolean
-  inject: boolean
-  write: boolean
-}
-
-/** 窗口门控汇总（菜单后缀用）：两开关（自动注入/自动整理）的 4 种组合全部命名。
- *  写档（skip_write）不参与命名——面板不露出，仅工作区停用与存量数据仍生效。 */
-export type ParticipationState = 'active' | 'writeonly' | 'readonly' | 'exited'
-
-const PART_STATE_KEYS: Record<ParticipationState, UiKey> = {
-  active: 'part.state.active',
-  writeonly: 'part.state.writeonly',
-  readonly: 'part.state.readonly',
-  exited: 'part.state.exited',
-}
-
-export function participationState(scope: MemoryScope): ParticipationState {
-  const { dream, inject } = scope
-  if (!inject && !dream) return 'active'
-  if (inject && !dream) return 'writeonly' // 停止读入 + 照常整理：只往库里写，不被记忆影响
-  if (!inject && dream) return 'readonly' // 照常读入 + 跳过整理：用记忆但不再整理
-  return 'exited'
-}
-
-/** 菜单项文案：主文案 + 状态后缀（四态全命名，含默认态「功能全开」）。 */
-export function participationLabel(scope: MemoryScope): string {
-  return `${t('part.menu')} · ${t(PART_STATE_KEYS[participationState(scope)])}`
-}
 
 /**
  * pointerdown 目标 → 会话 id：目标必须落在会话行的操作区内（即 … 按钮），
@@ -137,17 +117,6 @@ export function resolveMenuSessionId(
   if (openRow === null) return null
   const sid = readSessionId(openRow as HTMLElement)
   return sid !== null ? sid : fallback
-}
-
-// ── 本地门控状态（模块内可变；读写函数便于注入/面板复用） ────────────────────
-const scopes = new Map<string, MemoryScope>()
-function readScope(sid: string): MemoryScope {
-  return scopes.get(sid) ?? { dream: false, inject: false, write: false }
-}
-function writeScopeField(sid: string, field: keyof MemoryScope, val: boolean): void {
-  const cur = readScope(sid)
-  cur[field] = val
-  scopes.set(sid, cur)
 }
 
 interface SkipItemHost {
@@ -329,8 +298,9 @@ function syncOpenMenuLabels(): void {
 }
 
 /**
- * 启动会话菜单门控管理器：全量对账 + 共享轮询增量 + 点击捕获 + 菜单注入 + 面板。
- * @returns 清理函数（插件卸载时调用：断连接、摘监听、移除已注入项与面板）。
+ * 启动旧宿主降级面的门控管理器：共享缓存同步 + 点击捕获 + 菜单注入 + 面板。
+ * 有 contextMenus 的宿主不走这里（见 client-participation-menu.ts）。
+ * @returns 清理函数（插件卸载时调用：断同步、摘监听、移除已注入项与面板）。
  */
 export function startDreamSkipManager(): () => void {
   let pendingSid: string | null = null
@@ -374,11 +344,12 @@ export function startDreamSkipManager(): () => void {
     observerTimer = window.setTimeout(syncOpenMenus, 120)
   })
 
-  /** 面板开关落库：失败回滚由闭包完成（乐观 UI；共享轮询对账兜底）。 */
+  /** 面板开关落库：失败回滚由闭包完成（乐观 UI；回滚写进共享缓存，已注入项与面板
+   *  随订阅回调一并刷新；共享轮询对账兜底）。 */
   const handlePost = (sessionId: string, field: keyof MemoryScope, value: boolean): void => {
     void (async () => {
       try {
-        const resp = await fetch('/meow-memory/skip-dreams', {
+        const resp = await fetch(SCOPE_ROUTE, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId, field, value }),
@@ -386,8 +357,6 @@ export function startDreamSkipManager(): () => void {
         if (!resp.ok) throw new Error(String(resp.status))
       } catch {
         writeScopeField(sessionId, field, !value) // 网络/路由失败：本地还原
-        panelRerender?.()
-        syncOpenMenuLabels()
       }
     })()
   }
@@ -405,51 +374,16 @@ export function startDreamSkipManager(): () => void {
     pendingAt = Date.now()
   }
 
-  /** 全量对账（挂载/重连时）：GET 合并快照重建门控表。 */
-  const refresh = async (): Promise<void> => {
-    try {
-      const response = await fetch('/meow-memory/skip-dreams', { cache: 'no-store' })
-      if (!response.ok) return
-      const data = await response.json() as { sessionIds?: unknown; scopes?: unknown }
-      scopes.clear()
-      if (Array.isArray(data.scopes)) {
-        for (const sc of data.scopes as Array<{ sessionId?: unknown; dream?: unknown; inject?: unknown; write?: unknown }>) {
-          if (typeof sc.sessionId !== 'string') continue
-          scopes.set(sc.sessionId, { dream: sc.dream === true, inject: sc.inject === true, write: sc.write === true })
-        }
-      } else if (Array.isArray(data.sessionIds)) {
-        // 旧形态兜底（不应发生：client/host 同版本发布）
-        for (const id of data.sessionIds) {
-          if (typeof id === 'string') scopes.set(id, { dream: true, inject: false, write: false })
-        }
-      }
-      syncOpenMenuLabels()
-    } catch {
-      // 路由不可用（旧版本 host / webServer 缺失）：静默降级，菜单项照常注入但
-      // 面板 toggle 会失败还原——比整个功能消失更可诊断。
-    }
-  }
-
-  // 增量订阅：scope 事件同步三档（dream 档变化同时会收到旧 skip/unskip，幂等忽略）；
-  // 旧 skip/unskip 也处理（防只有旧通道的场景）。已开着的菜单/面板即时刷新。
-  const unsubscribeDreamEvents = subscribeDreamEvents((event) => {
-    const { sessionId, state } = event
-    if (state === 'scope' && (event.field === 'dream' || event.field === 'inject' || event.field === 'write')) {
-      writeScopeField(sessionId, event.field, event.value === true)
-    } else if (state === 'skip') {
-      writeScopeField(sessionId, 'dream', true)
-    } else if (state === 'unskip') {
-      writeScopeField(sessionId, 'dream', false)
-    } else {
-      return
-    }
+  // 共享门控缓存（client-memory-scope.ts）：启动全量对账 + 共享轮询增量都在那边；
+  // 这里只订阅「值真的变了」——已注入项的文案/状态后缀与开着的面板即时刷新。
+  const stopSync = startScopeSync()
+  const unsubscribeScope = subscribeScopeChanges(() => {
     syncOpenMenuLabels()
     panelRerender?.()
   })
 
   document.addEventListener('pointerdown', onPointerDown, true)
   observer.observe(document.body, { childList: true, subtree: true })
-  void refresh()
 
   // UI 语言切换后重放已开着的菜单项文案（纯 DOM 写入，不随 React 重渲染更新）。
   const unregisterReplay = registerUiReplayer(() => {
@@ -462,7 +396,8 @@ export function startDreamSkipManager(): () => void {
     document.removeEventListener('pointerdown', onPointerDown, true)
     observer.disconnect()
     window.clearTimeout(observerTimer)
-    unsubscribeDreamEvents()
+    unsubscribeScope()
+    stopSync()
     for (const item of Array.from(document.querySelectorAll(`[${SKIP_ITEM_ATTR}]`))) item.remove()
     for (const el of Array.from(document.querySelectorAll('[data-meow-scope-panel]'))) el.remove()
   }

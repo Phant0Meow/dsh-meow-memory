@@ -69,6 +69,7 @@ import {
   setMemoryToolGate,
   normalizeWorkspacePath,
   workspaceDisabledMatch,
+  parseScopePatch,
   hourInTimeZone,
   minutesInTimeZone,
   isDreamSuppressed,
@@ -198,6 +199,19 @@ check('update by prefix', db.update('topic', topicId.slice(0, 8), { status: 'act
   check('ws-match: exact only (no prefix)', workspaceDisabledMatch(['d:/repos'], 'd:/repos/femo') === false)
   check('ws-match: empty list never matches', workspaceDisabledMatch([], 'd:/repos') === false)
   check('ws-norm: self-consistent', normalizeWorkspacePath('C:\\A\\B\\') === normalizeWorkspacePath('c:/a/b'))
+
+  // v0.38.0 子菜单切模式：POST { scope } 多档补丁校验（原子两档一次写完）
+  check('scope-patch: both gates accepted', (() => {
+    const p = parseScopePatch({ inject: true, dream: false })
+    return p !== null && p.inject === true && p.dream === false && p.write === undefined
+  })())
+  check('scope-patch: partial patch leaves others untouched', (() => {
+    const p = parseScopePatch({ dream: true })
+    return p !== null && p.dream === true && p.inject === undefined
+  })())
+  check('scope-patch: non-boolean rejected', parseScopePatch({ inject: 1 }) === null && parseScopePatch({ dream: 'yes' }) === null)
+  check('scope-patch: non-object / empty rejected', parseScopePatch(null) === null && parseScopePatch([]) === null &&
+    parseScopePatch('x') === null && parseScopePatch({}) === null && parseScopePatch({ other: true }) === null)
 }
 
 // ── 工具门（#38）：读档/写档拒绝 + 整理轮豁免（判定在 host 闭包，桩测工具侧通道）──
