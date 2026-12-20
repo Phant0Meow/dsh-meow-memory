@@ -62,11 +62,13 @@ import { resolveSlotText, setPromptLang } from './prompt-loader.js'
 import {
   enableWorkspaceTrust,
   hasExternalNoticeShown,
+  isTrustedWorkspace,
   isUntrustedMemoryWorkspace,
   markExternalNoticeShown,
   normalizeWorkspacePath,
   seedTrustedWorkspaces,
-  trustCommandDefinition,
+  trustGateEnabled,
+  trustWorkspace,
 } from './trust.js'
 
 /** 首次欢迎引导的 seen 记账 id（accessed 通道，非真实记忆 id；releaseSeen 不清除）。 */
@@ -1327,7 +1329,8 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   // 工作区记忆库信任门（#64）：注册表住在全局目录（仓库作者碰不到）。先播种
   // window-index.json 里出现过的工作区（升级前本机实际打开过 = 已知可信，老用户
   // 零摩擦），再启用门——此后新遇到的「非本机创建 .dsh-meow」一律未信任（注入/
-  // 检索/整理/写入全停，判据与登记时机见 src/trust.ts），/meow-trust 恢复。建库
+  // 检索/整理/写入全停，判据与登记时机见 src/trust.ts），用户点工作区「…」菜单
+  // 「信任此工作区的记忆库」恢复。建库
   // 时刻的登记在 getDb（db.ts）；loadWindowIndex 只打开已存在的库、不会误建库。
   enableWorkspaceTrust()
   const seededTrust = seedTrustedWorkspaces()
@@ -1352,13 +1355,13 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   setMemoryToolGate({
     refuseRead: (ws, sid) => {
       if (workspaceDisabled(ws)) return '记忆对该工作区已停用（disabledWorkspaces 名单）：memory 工具不可用，请更换工作区或调整配置。'
-      if (isUntrustedMemoryWorkspace(ws)) return '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建，#64）：memory 工具已暂停。确认这是自己的项目，请让用户执行 /meow-trust 恢复。'
+      if (isUntrustedMemoryWorkspace(ws)) return '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建，#64）：memory 工具已暂停。确认这是自己的项目，请让用户点工作区行的「…」菜单 →「信任此工作区的记忆库」恢复。'
       if (sid === null || !existsSync(memoryDbPath(ws, resolved.projectDir))) return null
       return getDb(ws, resolved.projectDir).getMemoryScope(sid).inject ? '此窗口已停止读入记忆（记忆参与开关）：注入与检索均已关闭。' : null
     },
     refuseWrite: (ws, sid) => {
       if (workspaceDisabled(ws)) return '记忆对该工作区已停用（disabledWorkspaces 名单）：写入被拒绝。'
-      if (isUntrustedMemoryWorkspace(ws)) return '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建，#64）：写入被拒绝。确认这是自己的项目，请让用户执行 /meow-trust 恢复。'
+      if (isUntrustedMemoryWorkspace(ws)) return '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建，#64）：写入被拒绝。确认这是自己的项目，请让用户点工作区行的「…」菜单 →「信任此工作区的记忆库」恢复。'
       if (sid === null || !existsSync(memoryDbPath(ws, resolved.projectDir))) return null
       if (isPluginTurn.get(sid) === true) return null // 整理轮豁免：整理轮写入跟随整理档（#38 联动）
       return getDb(ws, resolved.projectDir).getMemoryScope(sid).write ? '此窗口已停止写入记忆（记忆参与开关）。' : null
@@ -1776,7 +1779,8 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
 
     // 外部记忆库信任门（#64）：.dsh-meow 非本机创建且未信任 → 全部记忆路径暂停
     //（下方重注入/首轮快照/命中链都不会走到）。首个用户消息前插一次性说明（不
-    // 读库、不算注入），给出 /meow-trust 恢复方式。信任是活检查：/meow-trust 后
+    // 读库、不算注入），给出菜单恢复方式（工作区「…」→「信任此工作区的记忆库」）。
+    // 信任是活检查：信任后
     // 下一轮即恢复正常注入，无需重启。提示记账在全局注册表（工作区文件可预置，
     // 不能当标记）。
     // #121：目录完全不存在 = 无任何可预置内容，信任门无意义——直接放行（后续
@@ -1791,7 +1795,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           const notice = resolveSlotText('external-memory-notice')
           const rewritten = [...decision.messages]
           rewritten.splice(rewritten.indexOf(userMsgs[0]), 0, createMemoryNoticeMessage(notice))
-          ctx.logger.info('meow-memory: external memory library detected — paused until /meow-trust')
+          ctx.logger.info('meow-memory: external memory library detected — paused until the workspace menu trust action')
           return { ...decision, messages: rewritten }
         } catch {
           /* 提示失败不阻塞：按无提示停用处理 */
@@ -2487,6 +2491,53 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           })()
         }),
       })
+      // #64 信任门手动入口（2026-12-14 从斜杠命令 /meow-trust 迁到工作区「…」
+      // 菜单，客户端 src/client-trust-menu.ts 调用）：GET ?path= 查状态，POST
+      // { path } 写注册表。写入只接受真实存在的目录；门未启用时明确拒绝
+      // （正常不会发生：apply 装配期已启用）。
+      registerOne({
+        kind: 'exact',
+        path: '/meow-memory/trust-status',
+        handler: gated((req, res) => {
+          void (async () => {
+            try {
+              const isDirectory = (p: string): boolean => {
+                try {
+                  return existsSync(p) && statSync(p).isDirectory()
+                } catch {
+                  return false
+                }
+              }
+              if ((req as { method?: string }).method === 'POST') {
+                if (!trustGateEnabled()) return writeJson(res, 409, { ok: false, error: 'trust gate not enabled' })
+                const body = await readJsonBody(req) as { path?: unknown }
+                const target = typeof body.path === 'string' ? body.path.trim() : ''
+                if (target.length === 0) return writeJson(res, 400, { ok: false, error: 'path required' })
+                if (!isDirectory(target)) return writeJson(res, 400, { ok: false, error: 'path is not an existing directory' })
+                if (!trustWorkspace(target, 'meow-trust')) {
+                  return writeJson(res, 500, { ok: false, error: 'write trust registry failed' })
+                }
+                ctx.logger.info(`meow-memory: workspace memory library trusted via workspace menu: ${target}`)
+                return writeJson(res, 200, { ok: true, trusted: true })
+              }
+              let target = ''
+              const rawUrl = (req as { url?: unknown }).url
+              try {
+                target = new URL(typeof rawUrl === 'string' ? rawUrl : '', 'http://localhost').searchParams.get('path') ?? ''
+              } catch {
+                target = ''
+              }
+              const valid = target.length > 0 && isDirectory(target)
+              return writeJson(res, 200, {
+                enabled: trustGateEnabled(),
+                trusted: valid ? isTrustedWorkspace(target) : false,
+              })
+            } catch (e) {
+              writeJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
+            }
+          })()
+        }),
+      })
       ctx.logger.info('meow-memory: dreamed-sessions snapshot + dream-events SSE + skip-dreams routes registered (behind auth gate)')
       return
     }
@@ -2515,14 +2566,6 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
         ctx.logger.info('meow-memory: /dream user command registered')
       } catch (e) {
         ctx.logger.warn(`meow-memory: /dream 命令注册失败: ${e instanceof Error ? e.message : String(e)}`)
-      }
-      // /meow-trust（#64）：信任当前工作区自带的记忆库。与 /dream 同平面同注册
-      // 契约（commands 可选服务 + ctx.effect 清理）；定义在 trust.ts（无 ctx 依赖）。
-      try {
-        commandDisposers.push(ctx.effect(() => commands.register(trustCommandDefinition())))
-        ctx.logger.info('meow-memory: /meow-trust user command registered')
-      } catch (e) {
-        ctx.logger.warn(`meow-memory: /meow-trust 命令注册失败: ${e instanceof Error ? e.message : String(e)}`)
       }
       return
     }
@@ -2721,5 +2764,5 @@ export { setMemoryToolGate, registerMemoryTools } from './tools.js'
 export { authGate, authGateLazy, connectionAuthOf } from './auth-gate.js'
 // 信任门（#64）：normalizeWorkspacePath 原定义在本文件（#28 口径），移入 trust.ts
 // 后在此 re-export 保持既有导出面不变；其余为信任注册表 API（测试直调）。
-export { normalizeWorkspacePath, isTrustedWorkspace, isUntrustedMemoryWorkspace, trustWorkspace, registerCreatedWorkspace, hasExternalNoticeShown, markExternalNoticeShown, enableWorkspaceTrust, disableWorkspaceTrust, seedTrustedWorkspaces, trustCommandDefinition } from './trust.js'
+export { normalizeWorkspacePath, isTrustedWorkspace, isUntrustedMemoryWorkspace, trustWorkspace, registerCreatedWorkspace, hasExternalNoticeShown, markExternalNoticeShown, enableWorkspaceTrust, disableWorkspaceTrust, seedTrustedWorkspaces, trustGateEnabled } from './trust.js'
 export { collectDreamRounds, buildDreamMessage, windowNeedsDream, DREAM_MARKER, DREAM_LEASE_MS, noteActivity, hourInTimeZone, minutesInTimeZone, isDreamSuppressed, startWindowDream, resumeAndDream, advanceDream, abortDream, recoverInterruptedDream, handleMemoryTurnFailure, sealDreamForHostRejection, dreamSweepTick, dreamCommandDefinition, isSubagentAgent, dreamSweepOnce, sendMemoryTurn, setMemoryTurnEnqueuedHookForTest, type DreamConfig } from './dream.js'

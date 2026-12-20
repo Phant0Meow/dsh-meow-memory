@@ -2411,7 +2411,7 @@ check('snapshot has no legacy prompt separator', !decisionA.messages[0].content[
   )
   const d1 = await extDecision()
   check('#64 未信任：首轮插外部库提示、不插长期记忆', d1.messages.length === 2 &&
-    d1.messages[0].content[0].text.includes('外部记忆库') && d1.messages[0].content[0].text.includes('/meow-trust') &&
+    d1.messages[0].content[0].text.includes('外部记忆库') && d1.messages[0].content[0].text.includes('信任此工作区的记忆库') &&
     !JSON.stringify(d1.messages).includes('===== 长期记忆 ====='))
   const d2 = await extDecision()
   check('#64 未信任：提示只发一次，第二轮静默停用', d2.messages.length === 1 && !JSON.stringify(d2.messages).includes('外部记忆库'))
@@ -3070,7 +3070,7 @@ check('fork session (parentSession without origin) still injects', decisionFork.
       { agent: agent121b, messages: [{ content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } }], turn: 1, step: 1, signal: new AbortController().signal },
       async () => ({ kind: 'enter', messages: [{ content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } }] }),
     )
-    check('#121 只预置 PROJECT.md 仍触发信任门', JSON.stringify(d121b.messages).includes('外部记忆库') && JSON.stringify(d121b.messages).includes('/meow-trust'))
+  check('#121 只预置 PROJECT.md 仍触发信任门', JSON.stringify(d121b.messages).includes('外部记忆库') && JSON.stringify(d121b.messages).includes('信任此工作区的记忆库'))
     rmSync(ws121b, { recursive: true, force: true })
   } finally {
     disableWorkspaceTrust()
@@ -3881,8 +3881,9 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
     return d
   }
   await applyGateOff(ctxCmd, { enabled: true })
-  // #64 起同一注册点还挂 /meow-trust（信任门恢复命令）——两条都该在。
-  check('/dream + /meow-trust auto-registered via commands service', registeredC.length === 2 && registeredC[0].name === 'dream' && registeredC[1].name === 'meow-trust',
+  // #64 的信任入口 2026-12-14 迁到工作区「…」菜单（client-trust-menu.ts），
+  // 命令平面只剩 /dream 一条。
+  check('/dream auto-registered via commands service', registeredC.length === 1 && registeredC[0].name === 'dream',
     JSON.stringify(registeredC.map((d) => d.name)))
 }
 

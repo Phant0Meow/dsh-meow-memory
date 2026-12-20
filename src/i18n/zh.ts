@@ -38,6 +38,10 @@ export const zh: Record<UiKey, string> = {
   'notice.dream.interrupted': '▸ 梦境记忆整理已中断，稍后自动重试。',
 
   // ── 会话菜单 ──────────────────────────────────────────────────────────────
+  'menu.trust': '信任此工作区的记忆库',
+  'menu.trusted': '记忆库已信任 ✓',
+  'menu.trustDone': '已信任此工作区的记忆库：注入 / 检索 / 整理即刻恢复',
+  'menu.trustFailed': '信任失败：写入注册表失败，请检查 meow-memory 全局目录权限',
   'part.menu': '记忆参与',
   'part.state.active': '功能全开',
   'part.state.writeonly': '不自动注入',

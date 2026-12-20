@@ -15,12 +15,13 @@
  *    存在 → 创建即登记（空库定义上不是预置的；目录已有预置文件则不登记）；
  * 2. apply 启动时从 window-index.json 播种（升级前打开过的工作区零摩擦；
  *    该文件同样在 home 目录，不可伪造）；
- * 3. /meow-trust 命令手动登记。
+ * 3. 工作区「…」菜单「信任此工作区的记忆库」手动登记（宿主路由
+ *    /meow-memory/trust-status，client-trust-menu.ts 调）。
  *
  * 失效方向（用户拍板 2026-10-25）：门未启用（apply 前的测试环境）一律视为已
  * 信任 = fail-open（等同 0.31.x 行为）；注册表单文件 IO 失败 fail-open 跳过，
- * 绝不因信任机制把记忆弄死。注册表目录整体被删 = 回到未信任（重新 /meow-trust，
- * 代价是一次重复提示，不是静默绕过）。
+ * 绝不因信任机制把记忆弄死。注册表目录整体被删 = 回到未信任（重新点菜单「信任
+ * 此工作区的记忆库」，代价是一次重复提示，不是静默绕过）。
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
@@ -143,7 +144,7 @@ export function markExternalNoticeShown(ws: string): void {
   try {
     const existing = readMarker(ws)
     if (existing === undefined) {
-      // 未信任且从未登记：先落一个「仅记提示」的 marker，/meow-trust 时补 trustedAt
+      // 未信任且从未登记：先落一个「仅记提示」的 marker，点菜单信任时补 trustedAt
       writeMarker(ws, { path: ws, noticedAt: Date.now() })
     } else if (typeof existing.noticedAt !== 'number') {
       writeMarker(ws, { ...existing, noticedAt: Date.now() })
@@ -177,26 +178,8 @@ export function seedTrustedWorkspaces(
   return { trusted, listed: workspaces.size }
 }
 
-/** /meow-trust 用户命令（dsh 命令平面）：信任当前窗口工作区的记忆库，即刻生效
- *  （各门控是活检查，无需重启/热重载）。返回形状与 dreamCommandDefinition 同款。 */
-export function trustCommandDefinition(): { name: string; description: string; handler: (invocation: unknown) => { kind: 'success' | 'error'; text: string } } {
-  return {
-    name: 'meow-trust',
-    description: '信任当前工作区自带的记忆库（.dsh-meow 非本机创建时,meow-memory 会暂停注入/检索/整理;执行本命令恢复,即刻生效,无需重启）。',
-    handler(invocation) {
-      const agent = (invocation as { agent?: { session?: { header?: { cwd?: unknown } } } })?.agent
-      const cwd = agent?.session?.header?.cwd
-      if (typeof cwd !== 'string' || cwd.length === 0) {
-        return { kind: 'error', text: '/meow-trust 无法确定当前窗口的工作区（会话无 cwd）。' }
-      }
-      if (markersDir === null) {
-        return { kind: 'error', text: '/meow-trust 不可用：信任门未启用（本实例未完成装配）。' }
-      }
-      if (isTrustedWorkspace(cwd)) return { kind: 'success', text: '此工作区的记忆库已在信任名单中，无需重复信任。' }
-      const ok = trustWorkspace(cwd, 'meow-trust')
-      return ok
-        ? { kind: 'success', text: '已信任此工作区的记忆库：注入 / 检索 / 整理 / 写入即刻恢复，无需重启。' }
-        : { kind: 'error', text: '/meow-trust 写入信任注册表失败（全局目录不可写？），请检查 meow-memory 全局目录权限。' }
-    },
-  }
+/** 信任门是否已启用（apply 期 resolveHomeDir 后调用 enableWorkspaceTrust）。
+ *  门未启用时所有判定 fail-open——宿主路由用它决定菜单项是否提供。 */
+export function trustGateEnabled(): boolean {
+  return markersDir !== null
 }

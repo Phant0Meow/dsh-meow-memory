@@ -40,6 +40,10 @@ export const ptBr: Record<UiKey, string> = {
   'notice.dream.interrupted': '▸ Tarefa de consolidação ociosa de memória interrompida; nova tentativa automática em breve.',
 
   // ── menu da sessão ────────────────────────────────────────────────────────
+  'menu.trust': 'Confiar na biblioteca de memória deste workspace',
+  'menu.trusted': 'Biblioteca de memória confiável ✓',
+  'menu.trustDone': 'Biblioteca confiada: injeção, busca e consolidação retomadas',
+  'menu.trustFailed': 'Falha ao confiar: não foi possível gravar o registro (verifique as permissões do diretório global do meow-memory)',
   'part.menu': 'Participação de memória',
   'part.state.active': 'Tudo ativo',
   'part.state.writeonly': 'Sem injeção automática',

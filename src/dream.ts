@@ -630,7 +630,7 @@ export function dreamTool(ctx: Context, dir = '.dsh-meow', onDreamState?: DreamS
       // 工作区停用（#28 硬开关）：手动触发也不放行（写了也进不去，白烧 token）。
       if (workspaceDisabled?.(workspace) === true) return { ok: false, note: '该工作区已停用记忆（disabledWorkspaces 名单）：dream 不可用。' }
       // 外部记忆库信任门（#64）：预置库未信任不整理（不读不写）。
-      if (memoryUntrusted?.(workspace) === true) return { ok: false, note: '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建）：dream 不可用。确认这是自己的项目，请让用户执行 /meow-trust。' }
+      if (memoryUntrusted?.(workspace) === true) return { ok: false, note: '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建）：dream 不可用。确认这是自己的项目，请让用户点工作区行的「…」菜单 →「信任此工作区的记忆库」。' }
       const rrd = typeof rulesReviewDays === 'function' ? rulesReviewDays() : rulesReviewDays
       const ok = startWindowDream(ctx, exec.agent, workspace, dir, onDreamState, rrd)
       if (ok) return { ok, note: '整理任务已在后台启动，会话流中的任务气泡会显示进度与完成状态。' }
@@ -697,7 +697,7 @@ export function dreamCommandDefinition(ctx: Context, dir = '.dsh-meow', onDreamS
       }
       // 外部记忆库信任门（#64）：预置库未信任不整理（不读不写）。
       if (memoryUntrusted?.(workspace) === true) {
-        return { kind: 'error', text: '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建）：/dream 不可用。确认这是自己的项目，请先执行 /meow-trust。' }
+        return { kind: 'error', text: '此工作区自带未信任的外部记忆库（.dsh-meow 非本机创建）：/dream 不可用。确认这是自己的项目，请先点工作区行的「…」菜单 →「信任此工作区的记忆库」。' }
       }
       const rrd = typeof rulesReviewDays === 'function' ? rulesReviewDays() : rulesReviewDays
       const ok = startWindowDream(ctx, agent, workspace, dir, onDreamState, rrd)

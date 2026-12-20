@@ -33,6 +33,7 @@ import { chatFlows, flowElements } from './client-conversation-dom.ts'
 import { startDreamIconManager } from './client-dream-icon.ts'
 import { startDreamSkipManager } from './client-dream-skip.ts'
 import { startMenuDreamFace } from './client-menu-dream.ts'
+import { installTrustMenu } from './client-trust-menu.ts'
 import { applySettingsPage } from './settings-page.ts'
 import { installI18n, onUiLocaleChange, t } from './i18n/index.js'
 
@@ -902,6 +903,9 @@ export function apply(ctx: any): () => void {
   safePush('dream 跳过菜单', startDreamSkipManager)
   // 指令菜单 dream 行换官方脸（0.1.7 菜单 DOM 装饰；0.1.6 菜单结构不同天然不命中）。
   safePush('菜单 dream 脸', startMenuDreamFace)
+  // 工作区行「…」菜单「信任记忆库」（#64 信任门唯一手动入口；contextMenus 官方菜单
+  // 服务，旧版宿主没有时静默不注册）。
+  safePush('工作区信任菜单', () => installTrustMenu(ctx))
   // 设置页「喵记忆」标签页（settings.section 顶级分区，0.1.6/0.1.7 双版本）：
   // 服务缺失、轮询超时或注册失败只警告，不影响折叠/图标。
   try {

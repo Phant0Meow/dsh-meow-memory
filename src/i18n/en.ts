@@ -49,6 +49,10 @@ export const en: Record<UiKey, string> = {
   'notice.dream.interrupted': '▸ Memory dream task interrupted; retrying automatically later.',
 
   // ── session menu ──────────────────────────────────────────────────────────
+  'menu.trust': "Trust this workspace's memory library",
+  'menu.trusted': 'Memory library trusted ✓',
+  'menu.trustDone': "Trusted this workspace's memory library: injection, retrieval and consolidation resumed",
+  'menu.trustFailed': 'Trust failed: could not write the trust registry (check the meow-memory global directory permissions)',
   'part.menu': 'Memory participation',
   'part.state.active': 'All on',
   'part.state.writeonly': 'No auto-injection',

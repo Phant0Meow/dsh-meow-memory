@@ -148,7 +148,7 @@ Set `backup.enabled: true`: at the end of each dream, `memory.db` is snapshotted
 That is the **external memory trust gate** (#64): storing the memory db inside the workspace means anyone can pre-seed one — a malicious repo carrying a crafted `memory.db` (or `PROJECT.md`) would have its content injected as "your own long-term memory", zero-interaction and zero notice. Hence:
 
 - A `.dsh-meow` **not created on this machine** is paused by default (no injection, no retrieval, no consolidation, no writes; `memory_*` tools refuse), with a one-time notice on the first message;
-- If it is your own project (new machine / restored backup / copied directory), type **`/meow-trust`** in the composer to re-enable — takes effect immediately, no restart; if you do not recognize the library, keep it paused or add the workspace to `disabledWorkspaces`;
+- If it is your own project (new machine / restored backup / copied directory), open the workspace row's "…" menu and choose the memory-library trust action to re-enable — takes effect immediately, no restart; if you do not recognize the library, keep it paused or add the workspace to `disabledWorkspaces`;
 - **Normal local use is unaffected**: libraries the plugin itself creates are trusted at creation; on upgrade, every workspace listed in `window-index.json` (= actually opened on this machine before the upgrade) is auto-seeded as trusted.
 
 The trust registry lives in `trusted-workspaces/` under the global home (one marker file per workspace, named by the hash of the normalised path) — outside the workspace, out of reach for repo authors, not forgeable.

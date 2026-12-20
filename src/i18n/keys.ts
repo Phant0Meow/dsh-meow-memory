@@ -33,6 +33,12 @@ export const UI_KEYS = [
   'notice.dream.done',
   'notice.dream.interrupted',
   // session menu
+  // workspace row "…" menu: external memory trust gate (#64) entry — the slash
+  // command was removed on 2026-12-14, this menu is the only manual way in.
+  'menu.trust',
+  'menu.trusted',
+  'menu.trustDone',
+  'menu.trustFailed',
   // memory participation gate (issue #38/#28): per-window two-gate panel
   'part.menu',
   'part.state.active',

@@ -9,7 +9,7 @@
  *    登记路径（creating=false）。
  * 4. window-index 播种：升级前本机打开过的工作区全部自动信任（老用户零摩擦）。
  * 5. 外部库提示一次性；信任后不重发；marker 损坏 fail-closed（未信任）。
- * 6. /meow-trust 命令：写注册表、幂等、无 cwd 报错。
+ * 6. 信任门启用状态：disable/enable 后 trustGateEnabled 如实反映（宿主路由据此回答）。
  *
  * 运行：node tests/trust.mjs（npm test 已串入；跑前先 npm run build）
  */
@@ -121,17 +121,15 @@ try {
   writeFileSync(corruptFile, '{not json', 'utf8')
   check('marker 损坏 → 未信任（fail-closed）', m.isUntrustedMemoryWorkspace(wsCorrupt) === true)
 
-  // ── 6. /meow-trust 命令 ────────────────────────────────────────────────
-  const cmd = m.trustCommandDefinition()
-  check('命令名', cmd.name === 'meow-trust')
-  check('命令：无 cwd → error', cmd.handler({ agent: { session: { header: {} } } }).kind === 'error')
+  // ── 6. 信任门启用状态（宿主 /meow-memory/trust-status 路由据此回答）──────
+  m.disableWorkspaceTrust()
+  check('disable 后 trustGateEnabled=false', m.trustGateEnabled() === false)
   const home4 = freshHome()
   m.enableWorkspaceTrust(home4)
+  check('enable 后 trustGateEnabled=true', m.trustGateEnabled() === true)
   const wsCmd = join(home4, 'ws-cmd')
-  const r1 = cmd.handler({ agent: { session: { header: { cwd: wsCmd } } } })
-  check('命令：首次信任 → success 且生效', r1.kind === 'success' && m.isTrustedWorkspace(wsCmd) === true)
-  const r2 = cmd.handler({ agent: { session: { header: { cwd: wsCmd } } } })
-  check('命令：重复信任 → success（幂等）', r2.kind === 'success')
+  check('信任幂等：重复登记仍 true 且已信任', m.trustWorkspace(wsCmd, 'meow-trust') === true &&
+    m.trustWorkspace(wsCmd, 'meow-trust') === true && m.isTrustedWorkspace(wsCmd) === true)
 
   m.disableWorkspaceTrust()
   console.log(failed === 0 ? `\ntrust: ${passed} passed` : `\ntrust: ${passed} passed, ${failed} FAILED`)
