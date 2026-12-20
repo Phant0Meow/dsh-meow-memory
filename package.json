@@ -34,7 +34,7 @@
     "type": "git",
     "url": "git+https://github.com/Phant0Meow/dsh-meow-memory.git"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

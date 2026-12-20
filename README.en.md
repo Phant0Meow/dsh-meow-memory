@@ -1,6 +1,6 @@
 # meow-memory 🐱📝
 
-| [中文](README.md) | [English](README.en.md) | [Português (BR)](README.pt-br.md) | [MIT License](LICENSE) |
+| [中文](README.md) | [English](README.en.md) | [Português (BR)](README.pt-br.md) | [MITNC-1.0](LICENSE) |
 | :---: | :---: | :---: | :---: |
 
 Cross-session memory for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
@@ -189,4 +189,4 @@ Thanks to every contributor who made meow-memory better:
 
 ## 📄 License
 
-MIT — see [LICENSE](LICENSE).
+MITNC-1.0 (MIT + NO CLAUDE) — MIT-style permissive terms for everyone except Anthropic, PBC and its affiliates (a source-available custom license, not OSI Open Source). See [LICENSE](LICENSE).

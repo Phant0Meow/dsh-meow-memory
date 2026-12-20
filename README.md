@@ -1,6 +1,6 @@
 # meow-memory 🐱📝
 
-| [中文](README.md) | [English](README.en.md) | [Português (BR)](README.pt-br.md) | [MIT License](LICENSE) |
+| [中文](README.md) | [English](README.en.md) | [Português (BR)](README.pt-br.md) | [MITNC-1.0](LICENSE) |
 | :---: | :---: | :---: | :---: |
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）打造的跨会话记忆插件。
@@ -171,4 +171,4 @@ workspace 链接 `@deepseek-ai/dsh-llm`；正常插件运行由 DSH 的 profile 
 
 ## 📄 License
 
-MIT —— 见 [LICENSE](LICENSE)。
+MITNC-1.0（MIT + NO CLAUDE）—— 除 Anthropic, PBC 及其关联方外，其余人照旧享有 MIT 式宽松权限（源代码可用的自定义许可，不属于 OSI 开源定义）。见 [LICENSE](LICENSE)。

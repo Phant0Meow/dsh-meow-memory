@@ -1,6 +1,6 @@
 # meow-memory 🐱📝
 
-| [中文](README.md) | [English](README.en.md) | [Português (BR)](README.pt-br.md) | [MIT License](LICENSE) |
+| [中文](README.md) | [English](README.en.md) | [Português (BR)](README.pt-br.md) | [MITNC-1.0](LICENSE) |
 | :---: | :---: | :---: | :---: |
 
 Memória entre sessões para o [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
@@ -177,4 +177,4 @@ Obrigado a cada contribuidor que faz o meow-memory melhorar:
 
 ## 📄 License
 
-MIT —— ver [LICENSE](LICENSE).
+MITNC-1.0 (MIT + NO CLAUDE) — termos permissivos no estilo MIT para todos, exceto Anthropic, PBC e suas afiliadas (licença personalizada source-available, não é Open Source pela OSI). Ver [LICENSE](LICENSE).
