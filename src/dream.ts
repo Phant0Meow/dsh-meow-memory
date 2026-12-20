@@ -770,6 +770,27 @@ export function handleMemoryTurnFailure(db: ReturnType<typeof getDb>, sessionId:
   return 'released'
 }
 
+/** #148：整理轮的工具被宿主环境在**执行前**整批拒绝（auto-review 审查器自身超窗）→ 不计数，
+ *  直接封存。与 handleMemoryTurnFailure 的区别：那边「失败计数 + 释放、下个周期重试」
+ *  假设故障可能瞬态；这里是确定性的（主上下文不变，审查请求必然再越窗），每次重试都是
+ *  整轮空转（报告人现场：3 组 × 30 步 ≈ 10 分钟、99 次调用零执行）。封存 = finishDream
+ *  落 last_dream_time：6h 冷却，且窗口要有新活动才会再考虑整理。封存 ≠ 复查完成：不写
+ *  「上次确认」。
+ *  @returns 'sealed'（已封存）/ 'none'（无租约：reflect 轮或已收尾，不动）。 */
+export function sealDreamForHostRejection(db: ReturnType<typeof getDb>, sessionId: string, workspace: string, dir = '.dsh-meow'): 'sealed' | 'none' {
+  stopDreamHeartbeat(sessionId) // 租约即清，心跳立刻退役
+  const lease = db.getDreamLease(sessionId)
+  if (lease === null) return 'none'
+  const groups = lease.group_idx + 1
+  db.finishDream(sessionId, Date.now())
+  db.logDream(
+    `window dream host-rejected (auto-review overflow): ${shortSessionId(sessionId)} groups=${groups} verified=0 T=${new Date(lease.T).toISOString()}`,
+    { verified: 0, groups },
+  )
+  dreamLog(workspace, dir, `dream host-reject sid=${shortSessionId(sessionId)} group=${groups} -> sealed (tools rejected before execution; review not completed, no verified stamp) (#148)`)
+  return 'sealed'
+}
+
 // ── 定时器 ──────────────────────────────────────────────────────────────────
 
 export interface DreamConfig {

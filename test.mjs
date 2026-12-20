@@ -2760,6 +2760,117 @@ check('fork session (parentSession without origin) still injects', decisionFork.
   rmSync(wsU, { recursive: true, force: true })
 }
 
+// ── #148 整理轮工具被宿主环境整批拒绝 → 首次命中即止损 ────────────────────────
+// 报告人现场（0.35.0）：主上下文 ~81 万 token + 自动审查 → 审查器请求越窗，dream 的
+// 每个工具调用在执行前就被拒（AUTO_REVIEW_FAILED）；模型把失败当普通结果换着法子重试，
+// 每组 30 步、三组 ≈ 10 分钟、99 次调用零执行。此前插件的 context-window 止损只挂在
+// turn/end 的 error 上，这种「每个工具各自失败、整轮正常收尾」的形状完全够不着。
+// 止损：整理轮里 tool/result 首次命中 → 封存租约（不计数、不推进下一组）+ 还原主模型；
+// 下一个 pre-step 直接拒绝本步；普通用户轮 / 用户已接手的轮不受影响。
+{
+  const { isReviewOverflowResult, advanceDream } = await import('./lib/index.js')
+  const ws148 = mkdtempSync(join(tmpdir(), 'mm-148-'))
+  const db148 = getDb(ws148, '.dsh-meow')
+  const dbg148 = join(ws148, '.dsh-meow', 'dream-debug.log')
+  let steers148 = 0
+  const a148 = { session: { id: 's-148', header: { cwd: ws148, id: 's-148' } }, steer: () => { steers148++ } }
+  let next148 = 0
+  const run148 = () => preStep({ agent: a148, signal: new AbortController().signal }, async () => { next148++; return { kind: 'enter', messages: [] } })
+    .then(() => 'ok', (e) => `threw: ${String(e?.message ?? e)}`)
+  // dsh 0.3.0-rc.4 实读：dsh-tools 把 pre-execute 的 deny 落成 tool/result（正文 + error.info）
+  const rejectResult = (detail = 'CONTEXT_WINDOW_EXCEEDED: input 1069403 tokens exceeds the window') => ({
+    type: 'tool/result',
+    data: {
+      turn: 1,
+      step: 3,
+      message: { role: 'tool', content: [{ type: 'text', text: `Error: Auto review of tool "memory_search" failed; its body was not executed: auto-review: reviewer ended with error ${detail}` }], isError: true },
+      error: { name: 'AutoReviewFailedError', code: 'AUTO_REVIEW_FAILED' },
+    },
+  })
+  const markerMsg = (marker = 'dream') => ({ type: 'user/message', data: { content: [{ type: 'text', text: `[meow-memory-${marker}] 整理任务` }] } })
+
+  // 识别形状
+  check('#148 识别 auto-review 超窗拒绝', isReviewOverflowResult(rejectResult().data) === true)
+  check('#148 旧宿主把完整 error 落进 data.error 也认', isReviewOverflowResult({ ...rejectResult().data, error: { message: 'x', info: { name: 'AutoReviewFailedError', code: 'AUTO_REVIEW_FAILED' } } }) === true)
+  check('#148 审查器的其他失败（可能瞬态）不止损', isReviewOverflowResult(rejectResult('RATE_LIMITED: retry later').data) === false)
+  check('#148 正常的审查拒绝不止损', isReviewOverflowResult({ message: { content: [{ type: 'text', text: 'Error: Auto review denied tool "bash"' }] } }) === false)
+  check('#148 普通工具报错不误伤', isReviewOverflowResult({ message: { content: [{ type: 'text', text: 'Error: CONTEXT_WINDOW_EXCEEDED' }] }, error: { name: 'ContextWindowError', code: 'CONTEXT_WINDOW_EXCEEDED' } }) === false)
+  check('#148 空数据不抛', isReviewOverflowResult(undefined) === false && isReviewOverflowResult(null) === false)
+
+  db148.claimDream('s-148', 'owner-148', Date.now(), 30 * 60_000)
+  check('#148 前置：租约已 claim', db148.getDreamLease('s-148') !== null)
+
+  // 普通用户轮里同样的报错：不止损、不动租约
+  handlers['session/event'](a148.session, { type: 'turn/start', data: {} })
+  handlers['session/event'](a148.session, events.userMsg('继续'))
+  handlers['session/event'](a148.session, rejectResult())
+  check('#148 普通用户轮的同类报错不止损', (await run148()) === 'ok' && db148.getDreamLease('s-148') !== null)
+
+  // 整理轮：拒绝结果到达前照常放行
+  handlers['session/event'](a148.session, { type: 'turn/start', data: {} })
+  handlers['session/event'](a148.session, markerMsg())
+  check('#148 止损前放行', (await run148()) === 'ok')
+
+  // 首个被拒结果到达 → 封存租约（不计数、不释放待重试）
+  handlers['session/event'](a148.session, rejectResult())
+  const win148 = db148.getWindow('s-148')
+  check('#148 首次命中即封存租约（不推进下一组）', db148.getDreamLease('s-148') === null && win148 !== undefined && win148.last_dream_time !== null, JSON.stringify(win148))
+  check('#148 封存日志落 dream-debug.log', existsSync(dbg148) && readFileSync(dbg148, 'utf8').includes('host-reject'))
+  advanceDream(a148, '.dsh-meow') // 收尾逻辑照常被 turn-stopping 调用：租约已封存 → 不 steer 下一组
+  check('#148 封存后收尾逻辑不再推进下一组', steers148 === 0)
+
+  // 下一个 pre-step 直接拒绝本步（请求不发生）；闩保持
+  next148 = 0
+  const after148 = await run148()
+  check('#148 下一步 pre-step 直接拒绝', after148.startsWith('threw') && after148.includes('#148'), after148)
+  check('#148 拒绝时 next() 未被调用（本步请求未发生）', next148 === 0)
+  check('#148 闩保持：后续步继续拒绝', (await run148()).startsWith('threw'))
+
+  // 重复事件幂等；turn/end error 到达时租约已封存 → 失败分支 'none'，不抛、不重复计数
+  handlers['session/event'](a148.session, rejectResult())
+  check('#148 重复事件幂等', (await run148()).startsWith('threw'))
+  handlers['session/event'](a148.session, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: '[meow-memory] 整理轮的工具被宿主在执行前拒绝 (#148)' } } } })
+  check('#148 turn/end error 分支幂等（租约仍为空、不抛）', db148.getDreamLease('s-148') === null)
+
+  // 新轮重置
+  handlers['session/event'](a148.session, { type: 'turn/start', data: {} })
+  check('#148 新轮重置后放行', (await run148()) === 'ok')
+
+  // 用户已接手的轮（#138）：拒绝结果不止损
+  handlers['session/event'](a148.session, { type: 'turn/start', data: {} })
+  handlers['session/event'](a148.session, markerMsg())
+  handlers['session/event'](a148.session, events.userMsg('等一下，先处理用户这个 bug'))
+  handlers['session/event'](a148.session, rejectResult())
+  check('#148 用户已接手的轮不止损', (await run148()) === 'ok')
+
+  // 反思轮（无租约）：闩照常生效
+  handlers['session/event'](a148.session, { type: 'turn/start', data: {} })
+  handlers['session/event'](a148.session, markerMsg('reflect'))
+  handlers['session/event'](a148.session, rejectResult())
+  check('#148 反思轮（无租约）同样中止', (await run148()).startsWith('threw'))
+
+  closeAllDbs() // Windows 文件锁
+  rmSync(ws148, { recursive: true, force: true })
+}
+
+// ── #149 reflectTurns 上限 50 → 500（默认值 7 不变）────────────────────────────
+// 报告人 19 天实测：现场开发环境一个 turn 动辄上百次工具调用，上限 50 顶格时仍有 35.8%
+// 的 turn 触发反思。只放宽可配范围。
+{
+  const { Config } = await import('./lib/index.js')
+  const parse149 = (n) => {
+    try {
+      const out = Config({ enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', reflectTurns: n })
+      const v = typeof out?.get === 'function' ? out.get() : out
+      return String(v.reflectTurns)
+    } catch (e) { return `threw: ${String(e?.message ?? e).slice(0, 60)}` }
+  }
+  check('#149 reflectTurns=120 可配置', parse149(120) === '120', parse149(120))
+  check('#149 reflectTurns=500 可配置（新上限）', parse149(500) === '500', parse149(500))
+  check('#149 reflectTurns=501 仍被拒', parse149(501).startsWith('threw'), parse149(501))
+  check('#149 默认值 7 不变', parse149(undefined) === '7', parse149(undefined))
+}
+
 // ── #123 id 回执完整化 + 读路径歧义守卫 ─────────────────────────────────────
 {
   const ws123 = mkdtempSync(join(tmpdir(), 'mm-id123-'))
@@ -3504,6 +3615,83 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
   const prevTurnReflect = [events.turnStart(), { type: 'user/message', data: { content: [{ type: 'text', text: '[meow-memory-reflect] 上一轮反思' }] } }, { type: 'turn/end', data: {} }, events.turnStart(), events.userMsg('新一轮正常对话')]
   check('isMemoryTaskTurn: marker from previous turn does not leak', isMemoryTaskTurn(prevTurnReflect) === false)
   check('isMemoryTaskTurn: no turn/start → false', isMemoryTaskTurn([{ type: 'user/message', data: { content: [{ type: 'text', text: '[meow-memory-dream] x' }] } }]) === false)
+}
+
+// ── #146 整理任务消息判定：无 form + 以标记开头 ────────────────────────────────
+// 报告人现场：长期记忆快照的正文引用了 "[meow-memory-reflect]"（这套机制很容易被记成
+// 记忆），旧判定「全文包含标记」把每个被快照注入的普通用户轮都当成整理轮：
+// sawReflect=true → 长轮的自动反思被跳过；isMemoryTaskTurn 误命中 → 普通请求按
+// delegate 覆盖模型。任务消息只有一种形态：插件 source、没有 form、以标记开头。
+{
+  const { isMemoryTaskTurn, scanTurn, isMeowTaskMessage } = await import('./lib/index.js')
+  const R = '[meow-memory-reflect]'
+  const D = '[meow-memory-dream]'
+  const MEOW = { kind: 'plugin:meow-memory' }
+  const msg = (text, source) => ({ type: 'user/message', data: { content: [{ type: 'text', text }], source } })
+  const taskReflect = msg(`${R} 反思任务`, MEOW)
+  const taskDream = msg(`${D} 整理任务`, MEOW)
+  const legacySteer = msg(`${D} 旧宿主 steer 帧（无 source）`, undefined)
+  const snapshotQuoting = msg(`===== 长期记忆 =====\n自动反思的消息以 ${R} 开头`, { ...MEOW, form: 'snapshot' })
+  const noticeQuoting = msg(`提示：${D} 是整理任务`, { ...MEOW, form: 'notice' })
+  const userQuoting = events.userMsg(`这个 ${R} 标记是什么意思`)
+  const turnWith = (...msgs) => [events.turnStart(), ...msgs]
+
+  // 判定函数本身
+  check('#146 任务消息：插件 source + 无 form + 以标记开头', isMeowTaskMessage(MEOW, `${R} x`, [R]) === true)
+  check('#146 开头有空白也算', isMeowTaskMessage(MEOW, `  \n${D} x`, [D]) === true)
+  check('#146 退役 source 形态（plugin + 插件名）仍认', isMeowTaskMessage({ kind: 'plugin', plugin: 'meow-memory' }, `${R} x`, [R]) === true)
+  check('#146 旧宿主 steer 帧（无 source、以标记开头）仍认', isMeowTaskMessage(undefined, `${D} x`, [D]) === true)
+  check('#146 快照（form=snapshot）引用标记不算', isMeowTaskMessage({ ...MEOW, form: 'snapshot' }, `长期记忆：${R} 是反思标记`, [R]) === false)
+  check('#146 通知（form=notice）引用标记不算', isMeowTaskMessage({ ...MEOW, form: 'notice' }, `${D} 是整理任务`, [D]) === false)
+  check('#146 标记不在开头不算', isMeowTaskMessage(MEOW, `关于 ${R} 的说明`, [R]) === false)
+  check('#146 用户亲手发的引用标记不算', isMeowTaskMessage({ kind: 'user' }, `${R} 我自己打的`, [R]) === false)
+  check('#146 别的插件的消息不算', isMeowTaskMessage({ kind: 'plugin:other' }, `${R} x`, [R]) === false)
+
+  // 两个读侧判定
+  check('#146 isMemoryTaskTurn：快照引用标记的普通用户轮不再误判', isMemoryTaskTurn(turnWith(userQuoting, snapshotQuoting)) === false)
+  check('#146 isMemoryTaskTurn：通知引用标记不算', isMemoryTaskTurn(turnWith(noticeQuoting)) === false)
+  check('#146 isMemoryTaskTurn：真任务消息照常命中', isMemoryTaskTurn(turnWith(taskReflect)) === true && isMemoryTaskTurn(turnWith(taskDream)) === true && isMemoryTaskTurn(turnWith(legacySteer)) === true)
+  check('#146 scanTurn：快照引用标记不再算「本轮已反思」', scanTurn(turnWith(events.assistantWithTool('bash'), snapshotQuoting)).sawReflect === false)
+  check('#146 scanTurn：真反思消息仍算', scanTurn(turnWith(taskReflect)).sawReflect === true)
+
+  // session/event：快照引用标记落盘，不把普通轮拉成「插件轮」（否则吃整理轮步数上限）
+  {
+    const ws146 = mkdtempSync(join(tmpdir(), 'mm-146-'))
+    const a146 = { session: { id: 's-146', header: { cwd: ws146, id: 's-146' } }, steer: () => {} }
+    const passes146 = async () => preStep({ agent: a146, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] })).then(() => true, () => false)
+    handlers['session/event'](a146.session, { type: 'turn/start', data: {} })
+    handlers['session/event'](a146.session, snapshotQuoting)
+    let normalOk = true
+    for (let i = 0; i < 40; i++) if (!(await passes146())) { normalOk = false; break }
+    check('#146 session/event：快照引用标记不算插件轮（40 步不熔断）', normalOk === true)
+    handlers['session/event'](a146.session, { type: 'turn/start', data: {} })
+    handlers['session/event'](a146.session, taskDream)
+    let capFired = false
+    for (let i = 0; i < 40; i++) if (!(await passes146())) { capFired = true; break }
+    check('#146 session/event：真任务消息仍算插件轮（步数上限照常生效）', capFired === true)
+    closeAllDbs() // Windows 文件锁
+    rmSync(ws146, { recursive: true, force: true })
+  }
+
+  // 工具侧（editHistory 场景）：快照引用标记的普通轮，写入出处仍是 jot
+  {
+    const wsET = mkdtempSync(join(tmpdir(), 'mm-146-tools-'))
+    const dbET = new MemoryDb(memoryDbPath(wsET)) // 测试先建库：信任门若开着会判「非本机创建」，下面显式信任
+    trustWorkspace(wsET)
+    const regT = []
+    const modET = await import('./lib/index.js')
+    modET.registerMemoryTools((t) => regT.push(t), '.dsh-meow')
+    const rememberT = Object.fromEntries(regT.map((t) => [t.name, t]))['memory_remember']
+    const sidET = 'session-abcdef12-3333-4444-5555-666666666666'
+    const execET = (evT) => ({ agent: { session: { header: { id: sidET, cwd: wsET }, events: evT } } })
+    const rT = await rememberT.execute({ content: '部署端口是 3081', project: 'p', keywords: ['k'], importance: 2 }, execET([{ type: 'turn/start' }, userQuoting, snapshotQuoting]))
+    check('#146 editHistory：快照引用标记的普通轮，写入出处仍是 jot', dbET.findById(rT.id).row.editHistory_infoFrom === 'jot-remember-abcdef12-turn(1)', dbET.findById(rT.id).row.editHistory_infoFrom)
+    const rT2 = await rememberT.execute({ content: '整理轮里新建的条目', project: 'p', keywords: ['k'], importance: 2 }, execET([{ type: 'turn/start' }, taskDream]))
+    check('#146 editHistory：真整理轮照常记 turnRange', dbET.findById(rT2.id).row.editHistory_infoFrom === 'dream-remember-abcdef12-turnRange(1,1)', dbET.findById(rT2.id).row.editHistory_infoFrom)
+    dbET.close()
+    closeAllDbs()
+    rmSync(wsET, { recursive: true, force: true })
+  }
 }
 
 // ═══════════════════════ /dream 用户命令（dsh 命令平面） ═══════════════════════

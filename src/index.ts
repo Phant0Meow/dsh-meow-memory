@@ -42,6 +42,7 @@ import {
   dreamTool,
   disposeDreamHeartbeats,
   handleMemoryTurnFailure,
+  sealDreamForHostRejection,
   getLiveAgent,
   noteActivity,
   registerLiveAgent,
@@ -54,7 +55,7 @@ import {
 import { buildHitInjection, buildInjection, buildReinjection, clearReinjectPending, isReinjectPending, markAccessed, markReinjectPending, markSearched, readProjectQueried, readSeen, readInjected, releaseSeen } from './inject.js'
 import { migrateLegacy } from './migrate.js'
 import { buildReflectMessage, consecutiveToolSteps, PLUGIN_SOURCE, REFLECT_MARKER, scanTurn } from './reflect.js'
-import { isMeowSource } from './source.js'
+import { isMeowSource, isMeowTaskMessage } from './source.js'
 import { registerMemoryTools, setMemoryToolGate } from './tools.js'
 import { authGateLazy } from './auth-gate.js'
 import { resolveSlotText, setPromptLang } from './prompt-loader.js'
@@ -243,8 +244,10 @@ const config = z.object({
   profileMax: z.number().min(0).max(500).default(0),
   /** 是否在 ReAct 任务结束后自动注入反思。 */
   reflect: z.boolean().default(true),
-  /** 单任务内连续工具 step 达到该值才在结束时触发反思（用户拍板：react ≥7 轮）。 */
-  reflectTurns: z.number().min(1).max(50).default(7),
+  /** 单任务内连续工具 step 达到该值才在结束时触发反思（用户拍板：react ≥7 轮）。
+   *  #149：上限 50 → 500。现场开发环境一个 turn 动辄上百次工具调用，50 顶格时仍有
+   *  三成多的 turn 会触发反思；只放宽可配范围，默认值 7 不变。 */
+  reflectTurns: z.number().min(1).max(500).default(7),
   /** #127：上下文压缩（compaction）落地后是否重新注入长期记忆块。默认开；关闭 = 压缩
    *  后不再补注入——第三方高频压缩插件（少量多次切刀，每刀都触发一次全量重注入）的
    *  止损旋钮。代价：官方大压缩把已注入记忆块压掉后也不会再补（#113 的反面），设置页
@@ -587,13 +590,14 @@ export function sessionEventsOf(session: { events?: readonly unknown[]; ownEvent
   return Array.isArray(evs) ? evs : []
 }
 
-/** 本 turn 是否为 dream 轮（事件流里存在 meow-memory 的 dream 指令消息）。 */
+/** 本 turn 是否为 dream 轮（事件流里存在 meow-memory 的 dream 指令消息）。
+ *  #146：只认任务消息形态（无 form + 以标记开头），快照正文引用标记不算。 */
 function wasDreamTurn(events: readonly unknown[]): boolean {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as { type?: string; data?: { source?: { kind?: string; plugin?: string }; content?: Array<{ type?: string; text?: string }> } }
     if (e?.type === 'turn/start') break
     if (e?.type === 'user/message' && isMeowSource(e.data?.source)) {
-      if ((e.data.content ?? []).some((b) => b.type === 'text' && b.text?.includes(DREAM_MARKER))) return true
+      if ((e.data.content ?? []).some((b) => b.type === 'text' && typeof b.text === 'string' && isMeowTaskMessage(e.data?.source, b.text, [DREAM_MARKER]))) return true
     }
   }
   return false
@@ -603,7 +607,10 @@ function wasDreamTurn(events: readonly unknown[]): boolean {
  * 当前 turn 是否为 meow-memory 的反思/梦境轮（换模型覆盖判定，agent/request 用）。
  * 判定口径与事件链的插件消息识别一致：最后一个 turn/start 之后的 user/message 帧，
  * source.kind !== 'user'（用户亲手发的消息绝不判 marker，防引用标记文本误伤）且
- * 文本含 [meow-memory-reflect] / [meow-memory-dream]。steer 指令消息在请求发出前
+ * 文本以 [meow-memory-reflect] / [meow-memory-dream] 开头（#146：此前是「全文包含」，
+ * 长期记忆快照正文引用标记就会把普通用户轮误判成整理轮——自动反思被跳过、普通请求
+ * 被 delegate 覆盖；快照/通知带 form，任务消息没有，见 isMeowTaskMessage）。
+ * steer 指令消息在请求发出前
  * 已落 log（agent-loop：pre-step decision → append user/message → step/buildRequest），
  * 因此请求时判定读到的数据完备；轮次结束不再 steer，下个 turn 无 marker → 自动
  * 换回主模型，无需任何状态清理。
@@ -618,14 +625,13 @@ export function isMemoryTaskTurn(events: readonly unknown[]): boolean {
   }
   if (startIdx < 0) return false
   for (let i = startIdx; i < events.length; i++) {
-    const e = events[i] as { type?: string; data?: { source?: { kind?: string }; content?: Array<{ type?: string; text?: string }> } }
+    const e = events[i] as { type?: string; data?: { source?: unknown; content?: Array<{ type?: string; text?: string }> } }
     if (e?.type !== 'user/message') continue
-    if (e.data?.source?.kind === 'user') continue
     const text = (e.data?.content ?? [])
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text ?? '')
       .join(' ')
-    if (text.includes(REFLECT_MARKER) || text.includes(DREAM_MARKER)) return true
+    if (isMeowTaskMessage(e.data?.source, text, [REFLECT_MARKER, DREAM_MARKER])) return true
   }
   return false
 }
@@ -684,6 +690,29 @@ function lastTurnErrorInfo(events: readonly unknown[]): { code: string; message:
 function isContextWindowError(code: string, message: string): boolean {
   return code === 'CONTEXT_WINDOW_EXCEEDED'
     || /contextwindow|context window|egress_window_fuse|body itself exceeds|outbound body measures/i.test(message)
+}
+
+/** #148：工具结果是否为「宿主环境在**执行前**拒绝」——auto-review 审查器自己超窗。
+ *  形状（dsh 0.3.0-rc.4 实读：dsh-tools BatchSettlement.commit 把 pre-execute 的 deny 落成
+ *  tool/result，dsh-experimental-auto-review 的 failed() 填 info）：
+ *    data.error  = { name: 'AutoReviewFailedError', code: 'AUTO_REVIEW_FAILED' }
+ *    data.message.content[].text = `Error: Auto review of tool "X" failed; its body was not
+ *                                  executed: auto-review: reviewer ended with error CONTEXT_WINDOW_EXCEEDED: …`
+ *  与 #118 同源（主上下文太大 → 审查请求必然越窗），模型换什么参数重试都必然复现。
+ *  审查器的其他失败（限流/超时等瞬态）与正常的「审查拒绝」不在内：前者重试可能成功，
+ *  后者是审查器的判断。旧宿主若把完整 error { message, info } 落进 data.error 也认。 */
+export function isReviewOverflowResult(data: unknown): boolean {
+  if (data === null || typeof data !== 'object') return false
+  const d = data as { error?: unknown; message?: { content?: Array<{ type?: string; text?: unknown }> } }
+  const err = d.error
+  const info = (err !== null && typeof err === 'object' && 'info' in err ? (err as { info?: unknown }).info : err) as { code?: unknown; name?: unknown } | null | undefined
+  const code = typeof info?.code === 'string' ? info.code : typeof info?.name === 'string' ? info.name : ''
+  if (code !== 'AUTO_REVIEW_FAILED' && code !== 'AutoReviewFailedError') return false
+  const text = (d.message?.content ?? [])
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join(' ')
+  return /auto-review/i.test(text) && (isContextWindowError('', text) || /CONTEXT_WINDOW_EXCEEDED/i.test(text))
 }
 
 /** apply 包装：错误落盘（homedir/.dsh-meow/apply-error.log），排查 fiber 启动失败。 */
@@ -1439,6 +1468,12 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   const PLUGIN_TURN_STEP_CAP_GRACE = 6
   const pluginTurnSteps = new Map<string, number>() // sid -> 本组已计步数（超限不删，等 marker/turn-start 重置）
   const pluginTurnCapAbort = new Map<string, boolean>() // sid -> 本组已硬熔断（日志去重用）
+  // ── #148 宿主环境拒绝止损闩 ─────────────────────────────────────────────────
+  // 整理轮里工具被宿主在执行前整批拒绝（auto-review 审查器自身超窗，见
+  // isReviewOverflowResult）：把失败当普通结果交还模型，它只会换着法子重试（报告人
+  // 现场 99 次调用零执行、每组 30 步、三组 ≈ 10 分钟）。首次命中即置闩：租约当场封存
+  //（不推进下一组）、下一个 pre-step 直接拒绝本步。闩随 turn/start / 真用户插话解除。
+  const pluginEnvAbort = new Map<string, boolean>() // sid -> 本轮工具已被宿主环境拒绝，止损中
   ctx.on('session/event', (session: { id?: string; header?: SessionHeaderLike }, event: { time?: number; type?: string; data?: unknown }) => {
     perfEvent()
     noteActivity()
@@ -1480,6 +1515,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
         turnRealUser.delete(sid) // #138：新轮重置「真用户插话」标记
         pluginTurnSteps.delete(sid) // #120：新轮步数预算重置
         pluginTurnCapAbort.delete(sid)
+        pluginEnvAbort.delete(sid) // #148：新轮重置环境拒绝闩
         return
       }
       if (t === 'user/message') {
@@ -1496,6 +1532,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           isPluginTurn.set(sid, false)
           pluginTurnSteps.delete(sid)
           pluginTurnCapAbort.delete(sid)
+          pluginEnvAbort.delete(sid) // #148：用户接手的轮不中止
         }
         // 插件自身消息识别（2026-09-05 扩大：原只认 source.kind='plugin'，漏掉两类——
         // ①steer 模式 dream/reflect 指令消息（agent.steer 的 user 帧无 source，含
@@ -1509,13 +1546,17 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
             .filter((b) => b.type === 'text' && typeof b.text === 'string')
             .map((b) => b.text ?? '')
             .join(' ')
-          if (
-            msgText.includes(REFLECT_MARKER) ||
-            msgText.includes(DREAM_MARKER) ||
+          // #146：整理任务消息只认「无 form + 以标记开头」——快照/通知的正文是完整记忆
+          // 条目，引用标记时不得把普通用户轮拉成「插件轮」。旧 delegate 打点（无 source
+          // 的【记忆整理标记】等）不是任务消息，保持原全文匹配口径，但同样排除带 form 的。
+          const noForm = src?.form === undefined
+          const isTaskMessage = noForm && isMeowTaskMessage(src, msgText, [REFLECT_MARKER, DREAM_MARKER])
+          const isDelegateMark = noForm && (
             msgText.includes(REFLECT_DELEGATE_MARKER) ||
             msgText.includes(DREAM_DELEGATE_MARKER) ||
             msgText.includes(REFLECT_DONE_DELEGATE_MARKER)
-          ) {
+          )
+          if (isTaskMessage || isDelegateMark) {
             // #138：本 turn 已被真用户接管 → 后续组推进的 marker 不再把这一轮拉回
             // 「插件轮」（否则用户的活又被计入整理轮预算）。marker 照旧不刷新活跃度。
             if (turnRealUser.get(sid) !== true) {
@@ -1526,6 +1567,28 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
             return // 不刷新活跃度
           }
         }
+      }
+      // #148：整理轮里工具被宿主环境在执行前整批拒绝（auto-review 审查器自身超窗）→
+      // 首次命中即止损：封存租约（不计数、不推进下一组）、还原主模型、置闩让下一个
+      // pre-step 拒绝本步（见 agent/pre-step 顶部）。只管没人接手的插件轮：普通用户轮
+      // 的同类报错原样交给模型/用户（#138 同口径）。
+      if (t === 'tool/result' && pluginEnvAbort.get(sid) !== true && isPluginTurn.get(sid) === true && turnRealUser.get(sid) !== true && isReviewOverflowResult(event.data)) {
+        pluginEnvAbort.set(sid, true)
+        let outcome: 'sealed' | 'none' = 'none'
+        let restored = false
+        if (typeof cwd === 'string' && existsSync(memoryDbPath(cwd, resolved.projectDir))) {
+          try {
+            outcome = sealDreamForHostRejection(getDb(cwd, resolved.projectDir), sid, cwd, resolved.projectDir)
+          } catch {
+            /* 封存失败不阻塞止损：租约仍有 30min 过期自愈 */
+          }
+          restored = restoreMainModelFor(sid)
+          try {
+            appendFileSync(join(cwd, resolved.projectDir, 'dream-debug.log'), `[${new Date().toISOString()}] dream host-reject abort sid=${shortSessionId(sid)} outcome=${outcome} restored=${restored} (#148)\n`)
+          } catch { /* 日志失败不阻塞 */ }
+          if (outcome !== 'none') broadcast.broadcast(sid, 'active') // 摘掉 dreaming 呼吸灯
+        }
+        ctx.logger.warn(`[meow-memory] 整理轮的工具被宿主在执行前拒绝（auto-review 审查器超窗），提前中止本轮、不推进下一组 (#148) sid=${shortSessionId(sid)} outcome=${outcome}`)
       }
       // dream 轮失败即时处理（issue #36 建议二）：宿主的 agent/turn-stopping 只在
       // 「某个 step 成功完成后」发射（dsh-agent-loop turn 循环内唯一发射点，且发射时
@@ -1610,6 +1673,14 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   // 自身的错误原样上抛（abort 语义在内），只有本插件自己的注入/检索失败才吞掉
   // （放弃本轮注入、放行原始 decision，与本插件其余路径的 fail-open 同风格）。
   ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+    // ── #148 环境拒绝止损闩（先于 #120 闸门与 next()：本步请求不发生）──────────
+    // 整理轮里工具已被宿主在执行前整批拒绝（session/event 的 tool/result 分支置闩）：
+    // 把失败再交还模型只会让它换着法子重试。租约此刻已封存；turn 以 error 收尾后
+    // turn/end error 分支再调 handleMemoryTurnFailure 得 'none'，幂等。
+    const envHeader = (agent as { session?: { header?: { id?: string; origin?: string } } } | undefined)?.session?.header
+    if (typeof envHeader?.id === 'string' && envHeader?.origin !== 'subagent' && pluginEnvAbort.get(envHeader.id) === true) {
+      throw new Error('[meow-memory] 整理轮的工具被宿主在执行前拒绝（auto-review 审查器超窗），提前中止本轮、不再重试 (#148)')
+    }
     // ── #120 整理轮步数闸门（先于 next()：本步尚未执行）─────────────────────
     // 注入链 fail-open 吞错不影响这里——熔断必须穿透 fail-open，所以闸门放在包装器
     // 顶层、try/catch 之外。熔断时 next() 不调：本步请求不发生，turn 以 error 收尾。
@@ -2098,8 +2169,8 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       const sid = sessionIdOfAgent(agent as never)
       if (sid === 'unknown') return
       const content = Array.isArray(payload.message?.content) ? (payload.message.content as Array<{ type?: unknown; text?: unknown }>) : []
-      const memory = isMeowSource(payload.message?.source) &&
-        content.some((b) => b.type === 'text' && typeof b.text === 'string' && (b.text.includes(DREAM_MARKER) || b.text.includes(REFLECT_MARKER)))
+      // #146：只认任务消息形态（无 form + 以标记开头），与其余整理轮判定同口径
+      const memory = content.some((b) => b.type === 'text' && typeof b.text === 'string' && isMeowTaskMessage(payload.message?.source, b.text, [DREAM_MARKER, REFLECT_MARKER]))
       if (!memory) {
         ordinaryBatch.add(sid)
         finishEffort(sid)
@@ -2437,6 +2508,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     disposeDreamHeartbeats() // 热重载不残留 dream 租约心跳定时器
     pluginTurnSteps.clear() // #120：热重载不残留整理轮步数计数/熔断闩（新实例重新计数）
     pluginTurnCapAbort.clear()
+    pluginEnvAbort.clear() // #148：热重载不残留环境拒绝闩
     broadcast.dispose()
     // #139：状态快照缓存跟着 dispose 清空（热重载后旧缓存不能继续供数）。
     invalidateDreamSnapshot()
@@ -2578,7 +2650,7 @@ function persistWindowIndex(): void {
 }
 
 // re-export 供测试/调试/其他插件
-export { PLUGIN_SOURCE, REFLECT_MARKER }
+export { PLUGIN_SOURCE, REFLECT_MARKER, isMeowTaskMessage }
 export { parseModelSpec, REFLECT_DELEGATE_MARKER, REFLECT_DONE_DELEGATE_MARKER, DREAM_DELEGATE_MARKER } from './delegate.js'
 export { collectDreamStates, collectMemoryScopes, invalidateDreamSnapshot, invalidateScopeSnapshot, headerOf, DreamStateBroadcast, type PersistedSessionLike } from './dream-signal.js'
 export { MemoryDb, memoryDbPath, getDb, closeAllDbs, backupMemoryDb, DB_IDLE_TTL_MS, sweepIdleDbs, withTempDb, openDbCount, LEVELS, newId, PROJECT_SUBCATEGORIES, projectList, projectCovers, projectLabel, relativeTime, isGlobalProject, isGlobalScope, globalProjectMarker, GLOBAL_PROJECT_CANON, GLOBAL_PROJECT_CANON_EN } from './db.js'
@@ -2593,4 +2665,4 @@ export { authGate, authGateLazy, connectionAuthOf } from './auth-gate.js'
 // 信任门（#64）：normalizeWorkspacePath 原定义在本文件（#28 口径），移入 trust.ts
 // 后在此 re-export 保持既有导出面不变；其余为信任注册表 API（测试直调）。
 export { normalizeWorkspacePath, isTrustedWorkspace, isUntrustedMemoryWorkspace, trustWorkspace, registerCreatedWorkspace, hasExternalNoticeShown, markExternalNoticeShown, enableWorkspaceTrust, disableWorkspaceTrust, seedTrustedWorkspaces, trustCommandDefinition } from './trust.js'
-export { collectDreamRounds, buildDreamMessage, windowNeedsDream, DREAM_MARKER, DREAM_LEASE_MS, noteActivity, hourInTimeZone, minutesInTimeZone, isDreamSuppressed, startWindowDream, resumeAndDream, advanceDream, abortDream, recoverInterruptedDream, handleMemoryTurnFailure, dreamSweepTick, dreamCommandDefinition, isSubagentAgent, dreamSweepOnce, sendMemoryTurn, setMemoryTurnEnqueuedHookForTest, type DreamConfig } from './dream.js'
+export { collectDreamRounds, buildDreamMessage, windowNeedsDream, DREAM_MARKER, DREAM_LEASE_MS, noteActivity, hourInTimeZone, minutesInTimeZone, isDreamSuppressed, startWindowDream, resumeAndDream, advanceDream, abortDream, recoverInterruptedDream, handleMemoryTurnFailure, sealDreamForHostRejection, dreamSweepTick, dreamCommandDefinition, isSubagentAgent, dreamSweepOnce, sendMemoryTurn, setMemoryTurnEnqueuedHookForTest, type DreamConfig } from './dream.js'

@@ -46,3 +46,30 @@ export function isMeowSource(source: unknown): boolean {
   if (record.kind === PLUGIN_KIND) return true
   return record.kind === 'plugin' && record.plugin === PLUGIN_NAME
 }
+
+/**
+ * 整理任务消息（反思 / Dream 指令）的形态判定（#146）。
+ *
+ * 插件自己发出的任务消息只有一种形态：source 是本插件的（旧宿主 agent.steer 落盘的
+ * 指令帧没有 source），没有 form，正文**以**标记开头（buildReflectMessage /
+ * buildDreamMessage 均为 `${MARKER} …`）。长期记忆快照 / 通知同样带本插件 source，
+ * 正文却是完整的记忆条目——只要某条记忆里提到过 "[meow-memory-reflect]"（这套
+ * 机制很容易被记下来），按「全文包含标记」判定就会把每个被快照注入的普通用户轮
+ * 误认成整理轮：自动反思被跳过（sawReflect）、普通请求按 delegate 覆盖模型。
+ * 所以统一口径：不是用户亲手发的、没有 form、trimStart 后以标记开头。
+ * 标记常量由调用方传入（reflect.ts / dream.ts 各自持有，这里不反向依赖）。
+ * @param source - 消息 source 字段（未知输入，可能是投影节点或日志行）。
+ * @param text - 消息文本（多段可先 join；只看开头）。
+ * @param markers - 允许出现在开头的标记。
+ */
+export function isMeowTaskMessage(source: unknown, text: string, markers: readonly string[]): boolean {
+  if (source !== undefined && source !== null) {
+    if (typeof source !== 'object') return false
+    const record = source as SourceLike & { form?: unknown }
+    if (record.kind === 'user') return false // 用户亲手发的消息绝不判标记（防引用标记文本误伤）
+    if (record.form !== undefined) return false // snapshot / notice 形态
+    if (!isMeowSource(source)) return false // 别的插件的消息不认
+  }
+  const head = text.trimStart()
+  return markers.some((m) => head.startsWith(m))
+}

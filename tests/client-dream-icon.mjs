@@ -15,7 +15,7 @@ const { outputFiles } = await build({
 })
 const code = new TextDecoder().decode(outputFiles[0].contents)
 const modUrl = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
-const { readSessionId, applyDreamIcons, mergeIconStates, makeSkipMoonSvg, SESSION_ROWS_SEL, DREAM_ICON_ATTR, DREAMING_ATTR, SKIPPED_ATTR } = await import(modUrl)
+const { readSessionId, applyDreamIcons, mergeIconStates, makeSkipMoonSvg, SESSION_ROWS_SEL, DREAM_ICON_ATTR, DREAMING_ATTR, SKIPPED_ATTR, sessionListRootOf, mutationsTouchSessionList } = await import(modUrl)
 
 let passed = 0
 let failed = 0
@@ -175,6 +175,35 @@ check('merge: dreaming beats skipped', mergeIconStates(new Map([['x', 'dreaming'
 check('merge: skipped beats dreamed', mergeIconStates(new Map([['y', 'dreamed']]), new Set(['y'])).get('y') === 'skipped')
 check('merge: plain skipped stays skipped', mergeIconStates(new Map(), new Set(['z'])).get('z') === 'skipped')
 check('merge: untouched session stays absent', !mergeIconStates(new Map([['a', 'dreamed']]), new Set(['z'])).has('w'))
+
+// ── #144 observer 相关性过滤（纯函数）─────────────────────────────────────────
+// 报告人现场：observer 盯 document.body，流式输出时聊天区的每次 DOM 变动都触发全量
+// 重放（扫行 + 翻 fiber），占流式段 renderer CPU 22%。图标只挂在会话行上：变动目标
+// 不在列表子树内 → 与图标无关，不排重放。
+{
+  // 树形 fake：app > [sidebar > list > rowA, rowB], [main > stream]
+  const node = (parent) => ({ parentElement: parent, children: [] })
+  const append = (parent, child) => { parent.children.push(child); return child }
+  const containsOf = (self) => (x) => { for (let cur = x; cur !== undefined && cur !== null; cur = cur.parentElement) if (cur === self) return true; return false }
+  const app = node(null)
+  const sidebar = append(app, node(app))
+  const list = append(sidebar, node(sidebar))
+  const rowA = append(list, node(list))
+  const rowB = append(list, node(list))
+  const main = append(app, node(app))
+  const stream = append(main, node(main))
+  for (const n of [app, sidebar, list, rowA, rowB, main, stream]) n.contains = containsOf(n)
+
+  check('#144 列表根 = 首尾会话行的最近公共祖先', sessionListRootOf([rowA, rowB]) === list)
+  check('#144 零行 → 无列表根', sessionListRootOf([]) === null)
+  const root = { isConnected: true, contains: list.contains }
+  check('#144 聊天区的变动与图标无关', mutationsTouchSessionList([{ target: stream }, { target: main }], root) === false)
+  check('#144 列表内的变动相关（React 重建行 / 槽位被恢复）', mutationsTouchSessionList([{ target: stream }, { target: rowA }], root) === true)
+  check('#144 列表根自身的变动相关（行增删）', mutationsTouchSessionList([{ target: list }], root) === true)
+  check('#144 列表根未知（冷启动）一律相关', mutationsTouchSessionList([{ target: stream }], null) === true)
+  check('#144 列表根已被重建移除 一律相关（视图切换）', mutationsTouchSessionList([{ target: stream }], { isConnected: false, contains: list.contains }) === true)
+  check('#144 变动目标为空不抛', mutationsTouchSessionList([{ target: null }, {}], root) === false)
+}
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

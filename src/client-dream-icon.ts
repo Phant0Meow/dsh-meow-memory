@@ -211,6 +211,32 @@ export function applyDreamIcons(states: ReadonlyMap<string, DreamIconState>, row
 }
 
 /**
+ * 会话行的公共祖先（#144）：行都挂在同一个列表子树里，首尾两行的最近公共祖先就是
+ * 列表根。零行 → null。纯遍历 parentElement，不触发布局。
+ */
+export function sessionListRootOf(rows: readonly HTMLElement[]): HTMLElement | null {
+  if (rows.length === 0) return null
+  const last = rows[rows.length - 1]
+  let node: HTMLElement | null = rows[0].parentElement
+  while (node !== null && !node.contains(last)) node = node.parentElement
+  return node
+}
+
+/**
+ * 一批 DOM 变动是否可能与会话列表里的图标有关（#144，纯函数便于测试）。
+ * 图标只可能挂在会话行上：列表根已知且仍连在文档上时，只有变动目标落在列表子树内
+ * （含列表根自身——行的增删）才算相关；其余（流式输出时聊天区的变动等）一律跳过。
+ * 列表根未知 / 已被视图切换重建移除 → 一律相关（冷启动、行还没渲染出来的阶段）。
+ */
+export function mutationsTouchSessionList(
+  records: readonly { target?: Node | null }[],
+  listRoot: { isConnected: boolean; contains: (node: Node | null) => boolean } | null,
+): boolean {
+  if (listRoot === null || !listRoot.isConnected) return true
+  return records.some((r) => listRoot.contains(r.target ?? null))
+}
+
+/**
  * 启动会话列表 dream 图标管理器：注入常驻 CSS + 全量对账 + SSE 增量 + DOM 兜底重放。
  * @returns 清理函数（插件卸载时调用：断开连接、移除 observer 与已注入图标）。
  */
@@ -218,9 +244,14 @@ export function startDreamIconManager(): () => void {
   const dreamStates = new Map<string, 'dreamed' | 'dreaming'>()
   const skippedIds = new Set<string>()
   let timer = 0
+  let listRoot: HTMLElement | null = null
 
-  /** 合并两路状态后重放一轮图标。 */
-  const replay = (): void => applyDreamIcons(mergeIconStates(dreamStates, skippedIds))
+  /** 合并两路状态后重放一轮图标；顺带记下会话列表根（observer 的相关性过滤用）。 */
+  const replay = (): void => {
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(SESSION_ROWS_SEL))
+    listRoot = sessionListRootOf(rows)
+    applyDreamIcons(mergeIconStates(dreamStates, skippedIds), rows)
+  }
 
   /** 拉跳过集合快照（路由不可用时静默保持现状）。 */
   const refreshSkips = async (): Promise<void> => {
@@ -295,7 +326,12 @@ export function startDreamIconManager(): () => void {
   document.head.appendChild(style)
 
   // DOM 兜底：React 重渲染/视图切换重建行时防抖重放（含 slot 内容被 React 恢复后的自愈）。
-  const observer = new MutationObserver(() => {
+  // #144：observer 仍盯 document.body（列表根随视图切换重建，盯子树要反复重挂），但
+  // 回调先做相关性过滤——流式输出时聊天区每秒几十次 DOM 变动，以前每次都触发
+  // 「全量扫行 + 逐行翻 React fiber」（报告人 trace：占流式段 renderer CPU 22%），
+  // 而图标只可能挂在会话行上。变动目标不在列表子树内 → 直接返回，不排重放。
+  const observer = new MutationObserver((records) => {
+    if (!mutationsTouchSessionList(records, listRoot)) return
     window.clearTimeout(timer)
     timer = window.setTimeout(replay, 120)
   })

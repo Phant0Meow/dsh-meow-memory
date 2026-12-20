@@ -17,6 +17,7 @@ import { fillTemplate, keyedValue } from './prompt-loader.js'
 import { activeHomeDir, homeDirPresets, resolveHomeDir, switchHomeDir } from './home-dir.js'
 import { REFLECT_MARKER } from './reflect.js'
 import { DREAM_MARKER } from './dream.js'
+import { isMeowTaskMessage } from './source.js'
 
 /** tools.md 键值取用（prompt 文案外置 v0.19.0）：缺键时 keyedValue throw。 */
 const T = (key: string): string => keyedValue('tools', key)
@@ -214,20 +215,27 @@ let editDiagLogged = false
 //   场景-动作-会话短id-turnRange(a,b) —— 反思/整理：写入在第 b 轮，素材=第 a..b-1 轮
 //   （b=处理轮本身，含头不含尾；a=上次同类标记所在轮+1，无标记=1）
 // 场景由当前轮内的插件标记消息判定（[meow-memory-reflect] / [meow-memory-dream]；
-// steer 指令帧无 source 字段，按标记文本匹配）。都不匹配=jot。事件流经
+// 只认任务消息形态 = 无 form + 以标记开头，steer 指令帧无 source 字段也按开头文本认，
+// 快照正文引用标记不算——#146，与宿主端 isMeowTaskMessage 同口径）。都不匹配=jot。事件流经
 // sessionEventsForEdit 兼容读取（ownEvents() 优先，宿主差异见函数注释）。会话短 id=剥 "session-" 前缀取前 8 位（dream 日志
 // shortSessionId 同款惯例；uuid 首段纯十六进制，不会吃进分隔符）。每个事件自带头部
 // 会话 id——跨会话编辑同一条记忆时出处不指错日志。拿不到坐标（无会话）不追加、
 // 绝不影响写入；cap 10，出生事件永远保留。
 
-/** 会话日志事件的最小形状（只认 type/user 文本，其他事件原样跳过）。 */
-type EditEvent = { type?: string; data?: { content?: Array<{ type?: string; text?: string }> } }
+/** 会话日志事件的最小形状（只认 type/source/user 文本，其他事件原样跳过）。 */
+type EditEvent = { type?: string; data?: { source?: unknown; content?: Array<{ type?: string; text?: string }> } }
 
 /** user/message 事件的可见文本（steer 指令帧无 source，按标记文本判定）。 */
 function editUserTextOf(e: EditEvent): string {
   const content = e.data?.content
   if (!Array.isArray(content)) return ''
   return content.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).join(' ')
+}
+
+/** #146：事件是否为插件的整理任务消息——无 form、以标记开头（用户亲手发的、
+ *  快照/通知引用标记的都不算）。 */
+function isEditTaskEvent(e: EditEvent, marker: string): boolean {
+  return isMeowTaskMessage(e.data?.source, editUserTextOf(e), [marker])
 }
 
 /** 会话事件兼容读取（rc.2/rc.3 内核包实测）：0.2.x 移除了 events getter，rc.3 拍板的
@@ -294,9 +302,8 @@ function editContextOf(exec: ToolRunContext, workspace: string, dir: string): { 
   // 场景：当前轮（最后一个 turn/start 之后）内的插件标记消息（dream 多组 steer 同轮）
   let scenario: 'jot' | 'reflect' | 'dream' = 'jot'
   for (let i = turnStartIdx + 1; i < events.length; i++) {
-    const text = editUserTextOf(events[i])
-    if (text.includes(DREAM_MARKER)) { scenario = 'dream'; break }
-    if (text.includes(REFLECT_MARKER)) { scenario = 'reflect'; break }
+    if (isEditTaskEvent(events[i], DREAM_MARKER)) { scenario = 'dream'; break }
+    if (isEditTaskEvent(events[i], REFLECT_MARKER)) { scenario = 'reflect'; break }
   }
   // reflect/dream 场景：素材起点 = 上次同类标记所在轮 + 1（无标记=1；含头不含尾）
   let fromTurn: number | null = null
@@ -306,7 +313,7 @@ function editContextOf(exec: ToolRunContext, workspace: string, dir: string): { 
     let t = 0
     for (let i = 0; i < turnStartIdx; i++) {
       if (events[i]?.type === 'turn/start') { t++ }
-      else if (editUserTextOf(events[i]).includes(marker)) markerTurn = t
+      else if (isEditTaskEvent(events[i], marker)) markerTurn = t
     }
     fromTurn = markerTurn + 1
   }

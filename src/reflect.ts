@@ -12,7 +12,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { getDb } from './db.js'
 import { keyedValue, resolveSlotText } from './prompt-loader.js'
-import { PLUGIN_SOURCE, isMeowSource } from './source.js'
+import { PLUGIN_SOURCE, isMeowSource, isMeowTaskMessage } from './source.js'
 
 /** 反思消息识别标记（防同 turn 重复反思）。 */
 export const REFLECT_MARKER = '[meow-memory-reflect]'
@@ -50,7 +50,8 @@ export function scanTurn(events: readonly unknown[]): {
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
         .map((b) => b.text ?? '')
         .join(' ')
-      if (isMeowSource(src) && msgText.includes(REFLECT_MARKER)) {
+      // #146：只认任务消息形态（无 form + 以标记开头）——快照正文引用标记不算本轮已反思
+      if (isMeowSource(src) && isMeowTaskMessage(src, msgText, [REFLECT_MARKER])) {
         sawReflect = true
       } else {
         for (const b of e.data?.content ?? []) if (b.type === 'text' && b.text) texts.push(b.text)
