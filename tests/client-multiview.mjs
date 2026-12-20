@@ -304,6 +304,57 @@ try {
     assert.equal(query(a.nav, 'div').style.display, 'flex')
     assert.ok(injAnchor(b.root))
   })
+
+  // turn 导航条隐藏 memory 轮刻度——两代宿主结构。pane() 里 turn 2 = 反思 prompt（memory 轮）；
+  // turn 3 的 notice 只是整理标记横条、不是 memory prompt，不隐藏。
+  const rail = pane('rail')
+  await wait()
+  check('legacy rail (inline --turn-rail-inset, slot-wrapped marks) hides the memory turn slot', () => {
+    const slot = query(rail.nav, 'div')
+    assert.equal(slot.style.display, 'none')
+    assert.equal(slot.getAttribute('data-meow-memory-nav-display'), 'flex')
+  })
+  // rc.4 形态（装机包 dsh-client-ui-chat TurnNavigator.tsx）：nav 不带内联变量、自带 aria-label；
+  // 刻度是虚拟列表——按钮直接挂在 marks 容器下、带 data-index。memory 轮只能藏按钮自身
+  //（藏父节点 = 整条导航消失），布局保持固定间距。
+  const nav4 = document.createElement('nav')
+  nav4.className = 'ab12cd_frame'
+  nav4.setAttribute('aria-label', 'Turn navigation')
+  nav4.innerHTML = '<div class="ab12cd_scroller"><div class="ab12cd_marks">'
+    + '<button type="button" data-index="0" aria-label="Jump to turn 1"></button>'
+    + '<button type="button" data-index="1" aria-label="Jump to turn 2"></button>'
+    + '<button type="button" data-index="2" aria-label="Jump to turn 3"></button>'
+    + '</div></div>'
+  rail.root.append(nav4)
+  // 对照：同在会话滚动区内、但既无内联变量也无 aria-label 的 nav（不是 turn 导航框）不许被当成导航框
+  const other = document.createElement('nav')
+  other.innerHTML = '<button type="button" data-index="0" aria-label="Step 2 of 5"></button>'
+  rail.root.append(other)
+  await wait()
+  const marks4 = () => [...nav4.querySelectorAll('button')]
+  check('rc.4 rail hides exactly the memory turn marks on the buttons themselves', () => {
+    assert.deepEqual(marks4().map(b => b.style.visibility), ['', 'hidden', ''])
+    assert.equal(marks4()[1].hasAttribute('data-meow-memory-nav-hidden'), true)
+    assert.equal(query(nav4, '.ab12cd_marks').style.display, '') // 父节点不动：整条导航仍在
+    assert.equal(query(nav4, '.ab12cd_scroller').style.display, '')
+    assert.equal(query(other, 'button').style.visibility, '') // 非导航框不受影响
+  })
+  const railNodes = rail.nodes
+  rail.nodes = new Map() // 会话切换 / 压缩后快照清空：没有 memory 轮了
+  rail.view.apply()
+  check('rc.4 rail restores marks once the turns are no longer memory turns', () => {
+    assert.deepEqual(marks4().map(b => b.style.visibility), ['', '', ''])
+    assert.equal(marks4().some(b => b.hasAttribute('data-meow-memory-nav-hidden')), false)
+    assert.equal(query(rail.nav, 'div').style.display, 'flex')
+  })
+  rail.nodes = railNodes
+  rail.view.apply()
+  rail.view.dispose()
+  check('unmount restores both rail generations', () => {
+    assert.deepEqual(marks4().map(b => b.style.visibility), ['', '', ''])
+    assert.equal(query(rail.nav, 'div').style.display, 'flex')
+    assert.equal(query(rail.nav, 'div').hasAttribute('data-meow-memory-nav-display'), false)
+  })
   // Chat -> trajectory -> chat: the stable scroll root outlives the flow.
   b.flow.remove()
   await wait()

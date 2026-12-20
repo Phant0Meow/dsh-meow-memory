@@ -608,32 +608,52 @@ function applyFoldState(
 
 /** 0.1.5 右侧 turn 导航框的内联变量（frameStyle 设置；语义命名非哈希，每个会话独立）。 */
 const TURN_NAV_FRAME_VAR = '--turn-rail-inset'
+/** rc.4 形态下被我们隐藏的刻度按钮标记（恢复时只动带标记的）。 */
+const NAV_HIDDEN_ATTR = 'data-meow-memory-nav-hidden'
 
 /** 隐藏 turn 导航条上的 memory 轮刻度（2026-09-10 用户拍板：反思/梦境独立成轮后
- *  会在 0.1.5 右侧导航多出刻度，很困扰）。
- *  定位：宿主导航框是唯一带 --turn-rail-inset 内联变量的 nav（类名是内容哈希
- *  不可依赖，aria-label 文案随语言变）；刻度按钮的 aria-label 内插 turn 号
- *  （数字不随语言变），取其中整数比对 memory turn 集合。
- *  刻度为绝对定位，隐藏后留一小段空隙；hover 预览与跳转随刻度一起消失。
- *  旧宿主（0.1.2-）没有导航条：查询为空，纯 no-op。 */
+ *  会在 0.1.5 右侧导航多出刻度，很困扰）。两代宿主结构：
+ *  - 旧（0.1.5–0.2.x）：导航框是唯一带 --turn-rail-inset 内联变量的 nav（类名是内容
+ *    哈希不可依赖，aria-label 文案随语言变）；每个刻度按钮外包一层 slot，隐藏 slot
+ *    （刻度绝对定位，隐藏后留一小段空隙）；hover 预览与跳转随刻度一起消失。
+ *  - 新（0.3.0-rc.4，装机包 dsh-client-ui-chat `TurnNavigator.tsx` 实证）：导航框不再带
+ *    内联变量，旧定位静默失配 → memory 轮刻度重新露出来；且刻度改成虚拟列表（固定间距
+ *    + transform 定位，按钮是 marks 容器的直接子节点）——再隐藏「父节点」等于把整条
+ *    导航藏掉。新形态定位 = 带 aria-label 的 nav + `button[data-index][aria-label]`
+ *    刻度（不依赖类名哈希），隐藏改为给刻度按钮自身 visibility:hidden（布局中性，
+ *    不破坏虚拟列表的固定间距），hover 预览/聚焦/跳转同样失效。
+ *  刻度按钮的 aria-label 内插 turn 号（数字不随语言变），取其中最后一个整数比对
+ *  memory turn 集合。两代结构都不存在的宿主（0.1.2– 没有导航条）：查询为空，纯 no-op。 */
 function applyTurnNavHiding(root: HTMLElement, memoryTurns: ReadonlySet<number>): void {
-  for (const nav of root.querySelectorAll<HTMLElement>('nav[style]')) {
+  for (const nav of root.querySelectorAll<HTMLElement>('nav')) {
     if (nav.closest('[data-conversation-scroll]') !== root) continue
-    if (nav.style.getPropertyValue(TURN_NAV_FRAME_VAR) === '') continue // 只处理宿主 turn 导航框
-    for (const btn of nav.querySelectorAll('button[aria-label]')) {
+    const legacy = nav.style.getPropertyValue(TURN_NAV_FRAME_VAR) !== ''
+    if (!legacy && !nav.hasAttribute('aria-label')) continue // 新形态导航框自带 aria-label
+    const marks = nav.querySelectorAll<HTMLElement>(legacy ? 'button[aria-label]' : 'button[data-index][aria-label]')
+    if (marks.length === 0) continue
+    for (const btn of marks) {
       const nums = (btn.getAttribute('aria-label') ?? '').match(/\d+/g)
       if (nums === null) continue
       const turn = Number(nums[nums.length - 1])
-      const slot = btn.parentElement
-      if (slot === null) continue
-      if (Number.isInteger(turn) && memoryTurns.has(turn)) {
-        if (!slot.hasAttribute('data-meow-memory-nav-display')) {
-          slot.setAttribute('data-meow-memory-nav-display', slot.style.display)
+      const isMemory = Number.isInteger(turn) && memoryTurns.has(turn)
+      if (legacy) {
+        const slot = btn.parentElement
+        if (slot === null) continue
+        if (isMemory) {
+          if (!slot.hasAttribute('data-meow-memory-nav-display')) {
+            slot.setAttribute('data-meow-memory-nav-display', slot.style.display)
+          }
+          slot.style.display = 'none'
+        } else if (slot.hasAttribute('data-meow-memory-nav-display')) {
+          slot.style.display = slot.getAttribute('data-meow-memory-nav-display') ?? ''
+          slot.removeAttribute('data-meow-memory-nav-display')
         }
-        slot.style.display = 'none'
-      } else if (slot.hasAttribute('data-meow-memory-nav-display')) {
-        slot.style.display = slot.getAttribute('data-meow-memory-nav-display') ?? ''
-        slot.removeAttribute('data-meow-memory-nav-display')
+      } else if (isMemory) {
+        if (!btn.hasAttribute(NAV_HIDDEN_ATTR)) btn.setAttribute(NAV_HIDDEN_ATTR, btn.style.visibility) // 记下原内联值，恢复时原样还回
+        if (btn.style.visibility !== 'hidden') btn.style.visibility = 'hidden'
+      } else if (btn.hasAttribute(NAV_HIDDEN_ATTR)) {
+        btn.style.visibility = btn.getAttribute(NAV_HIDDEN_ATTR) ?? ''
+        btn.removeAttribute(NAV_HIDDEN_ATTR)
       }
     }
   }
