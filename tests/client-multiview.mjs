@@ -392,6 +392,114 @@ try {
   check('disposed view is unsubscribed from state/locale/mutation replay', () => assert.equal(x.reads, readsBefore))
   check('remaining view still receives state updates', () => assert.match(noticeLabel(y.root), /completed/))
 
+  // ── #144：两条重放入口都做相关性判断 ─────────────────────────────────────
+  // 流式期间普通行的文本 / 新挂的普通行、折叠状态下折叠组行内的文本变动，都不唤醒
+  // observer 路径；渲染路径（sync）在折叠相关状态未变时也不重放。折叠自己的东西
+  // 变了（行重建 / 锚点被带走 / 落点行后到 / 状态变化 / 有展开卡片）照旧重放。
+  const idle = pane('idle')
+  await wait()
+  const row = (key, turn, text) => {
+    const el = document.createElement('div')
+    el.setAttribute('data-chat-flow-key', key)
+    el.setAttribute('data-chat-turn', String(turn))
+    el.textContent = text
+    return el
+  }
+  const idleReads = idle.reads
+  idle.view.sync()
+  check('#144 render path skips while fold state is unchanged', () => assert.equal(idle.reads, idleReads + 1))
+  idle.rows.user.append(' streaming tail')                       // 普通行内子树变动
+  idle.rows.user.firstChild.data = 'idle question, retyped'      // 普通行 characterData
+  idle.rows.answer.firstChild.data = 'idle answer, retyped'      // 折叠组行内文本（折叠状态下不影响任何输出）
+  idle.flow.append(row('idle-step-9', 9, 'ordinary step'))       // 流式新步骤 / 虚拟滚动挂载的普通行
+  const nestedChild = document.createElement('span')             // 折叠组行内新挂的子节点（折叠状态下无输出依赖）
+  nestedChild.textContent = 'nested child'
+  idle.rows.answer.appendChild(nestedChild)
+  await wait()
+  check('#144 irrelevant row changes do not wake the observer path', () => {
+    assert.equal(idle.reads, idleReads + 1)
+    assert.equal(hidden(idle.rows.user), false)
+  })
+  // 模拟流式：50 次 delta + 5 个新步骤行，间隔 5ms；结束后不应有待执行的重放。
+  const streaming = row('idle-stream', 9, 'streaming')
+  idle.flow.append(streaming)
+  for (let i = 0; i < 50; i++) {
+    streaming.firstChild.data = `delta ${i}`
+    if (i % 10 === 9) idle.flow.append(row(`idle-step-${10 + i}`, 9, 'ordinary step'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  await wait()
+  check('#144 a streaming burst leaves the fold view idle', () => assert.equal(idle.reads, idleReads + 1))
+  idle.flow.removeChild(idle.rows.reflect)
+  await wait()
+  check('#144 unmounting a group row replays (group range changed)', () => assert.ok(idle.reads > idleReads + 1))
+  const remount = idle.rows.reflect.cloneNode(true)
+  remount.removeAttribute('data-meow-memory-folded')
+  idle.flow.append(remount)
+  await wait()
+  check('#144 remounted group row is folded again', () => assert.equal(hidden(remount), true))
+  injAnchor(idle.root).remove()
+  await wait()
+  check('#144 anchor carried away by a rebuild is restored', () => assert.ok(injAnchor(idle.root)))
+  await wait()
+  // 折叠相关状态变化（新反思轮进入快照）：行先到不重放，渲染路径应用后才折叠。
+  const second = row('idle-reflect-2', 5, 'idle second reflection')
+  idle.flow.append(second)
+  idle.nodes.set('idle-reflect-2', { key: 'idle-reflect-2', kind: 'context', location: { kind: 'turn', turn: { turn: 5 } },
+    data: { content: [{ type: 'text', text: '[meow-memory-reflect]' }], time: Date.now(), source: { kind: 'plugin:meow-memory', memory: { kind: 'reflect' } } } })
+  await wait()
+  const beforeSync = idle.reads
+  check('#144 new group row stays unfolded until the render path applies', () => assert.equal(hidden(second), false))
+  idle.view.sync()
+  // 重放时读两次：sync 判定读一次，apply 读一次。
+  check('#144 render path replays when fold state changed', () => {
+    assert.equal(idle.reads, beforeSync + 2)
+    assert.equal(hidden(second), true)
+    assert.equal(idle.root.querySelectorAll('[data-meow-memory-anchor]').length, 2)
+  })
+  // 展开的卡片是原始行的克隆：渲染路径不省，继续跟着行内容同步。
+  query(idle.root, '[data-meow-memory-anchor] > button').click()
+  await wait()
+  idle.rows.answer.firstChild.data = 'idle answer streaming'
+  const expandedReads = idle.reads
+  idle.view.sync()
+  check('#144 expanded card keeps syncing on render', () => {
+    assert.equal(idle.reads, expandedReads + 2)
+    assert.match(foldBody(idle.root).textContent, /idle answer streaming/)
+  })
+  idle.nodes = new Map()
+  idle.view.sync()
+  check('#144 render path restores rows and bars on session switch', () => {
+    assert.equal(injAnchor(idle.root), null)
+    assert.equal(hidden(second), false)
+  })
+  // 锚点等落点行：注入组先到、该 turn 的行后挂载 → 落点行挂载时 observer 路径补横条；
+  // 期间别的 turn 挂载行不算相关。
+  const waiting = pane('late', { empty: true })
+  await wait()
+  const lateReads = waiting.reads
+  waiting.nodes.set('late-injection', { key: 'late-injection', kind: 'context', location: { kind: 'turn', turn: { turn: 4 } },
+    data: { content: [{ type: 'text', text: 'late memory' }], time: Date.now(), source: { kind: 'plugin:meow-memory', memory: { kind: 'initial' } } } })
+  waiting.view.sync()
+  const waitingReads = waiting.reads
+  check('#144 injection without a landing row applies but has no bar yet', () => {
+    assert.equal(waitingReads, lateReads + 2)
+    assert.equal(injAnchor(waiting.root), null)
+  })
+  waiting.flow.append(row('late-other', 7, 'another turn'))
+  await wait()
+  check('#144 mounting a row of another turn does not replay', () => {
+    assert.equal(waiting.reads, waitingReads)
+    assert.equal(injAnchor(waiting.root), null)
+  })
+  const landing = row('late-user', 4, 'landing row')
+  waiting.flow.append(landing)
+  await wait()
+  check('#144 mounting the landing row places the bar', () => {
+    assert.ok(waiting.reads > waitingReads)
+    assert.equal(injAnchor(waiting.root)?.nextSibling, landing)
+  })
+
   // Final idle period includes open cards, nested panes and background replay.
   mutations = 0
   watch.observe(document.body, { childList: true, characterData: true, subtree: true })

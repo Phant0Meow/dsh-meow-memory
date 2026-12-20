@@ -15,6 +15,10 @@
  * - MutationObserver 兜底：视图切换（chat↔trajectory）/元素重建后自动重新应用。
  *   防自循环：applyFoldState 只做幂等操作（属性写入/元素存在性），不重建、
  *   不碰卡片内容——卡片内容只在 toggle 时同步填充/清空。
+ * - 两条入口都做相关性判断（#144）：渲染路径只在折叠相关状态变化时重放（sync），
+ *   observer 路径只对可能让折叠过期的 DOM 变动重放（client-fold-observer.ts）。
+ *   流式输出时两者原本每个 delta / 每次停顿都会全量重放，apply 开头的强制布局
+ *   与整流扫描是 renderer CPU 的大头。
  */
 
 import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -28,8 +32,9 @@ import {
   startVanishObserver,
   type VanishDecision,
 } from './client-delegate-vanish.ts'
-import { applyDelegateNotices, computeDelegateNotices, startDelegateStateSync, onDelegateStateChange } from './client-delegate-notice.ts'
+import { applyDelegateNotices, computeDelegateNotices, startDelegateStateSync, onDelegateStateChange, type DelegateNotice } from './client-delegate-notice.ts'
 import { chatFlows, flowElements } from './client-conversation-dom.ts'
+import { foldMutationMatters } from './client-fold-observer.ts'
 import { startDreamIconManager } from './client-dream-icon.ts'
 import { startDreamSkipManager } from './client-dream-skip.ts'
 import { startMenuDreamFace } from './client-menu-dream.ts'
@@ -672,14 +677,59 @@ interface FoldViewState {
   memTurns: ReadonlySet<number>
 }
 
-/** 一个 composer 对应一个 scroll 区域（DSH 0.1.1+）；不回退到 document。 */
-export function mountMemoryFoldView(root: HTMLElement, read: () => FoldViewState): { apply: () => void; dispose: () => void } {
+const sameValues = <T>(a: readonly T[], b: readonly T[]): boolean =>
+  a.length === b.length && a.every((value, i) => value === b[i])
+
+/** 折叠相关状态是否一致（#144 渲染路径去重）。只比 apply 真正消费的派生结果：流式
+ *  期间快照每个 delta 都换新对象，但组 / 注入 / turn / 展开集合绝大多数时候没变。 */
+function sameFoldState(a: FoldViewState, b: FoldViewState): boolean {
+  if (a.groups.length !== b.groups.length || a.injGroups.length !== b.injGroups.length) return false
+  for (let i = 0; i < a.groups.length; i++) {
+    const x = a.groups[i]
+    const y = b.groups[i]
+    if (x.id !== y.id || x.variant !== y.variant || x.status !== y.status || x.rememberCount !== y.rememberCount
+      || x.updateCount !== y.updateCount || x.turn !== y.turn || !sameValues(x.keys, y.keys)) return false
+  }
+  for (let i = 0; i < a.injGroups.length; i++) {
+    const x = a.injGroups[i]
+    const y = b.injGroups[i]
+    if (x.id !== y.id || x.kind !== y.kind || x.turn !== y.turn || x.time !== y.time
+      || x.injectedText !== y.injectedText || x.userText !== y.userText) return false
+  }
+  return sameValues([...a.expanded], [...b.expanded]) && sameValues([...a.injExpanded], [...b.injExpanded])
+    && sameValues([...a.memTurns], [...b.memTurns])
+}
+
+/** 委打点气泡是否一致。running / interrupted 含时间窗判定（30 分钟），调用方按
+ *  当前时刻重算后再比——跨过时间窗的那次渲染仍会重放。 */
+function sameDelegateNotices(a: readonly DelegateNotice[], b: readonly DelegateNotice[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x.id !== y.id || x.variant !== y.variant || x.running !== y.running
+      || (x.interrupted === true) !== (y.interrupted === true) || x.sessionId !== y.sessionId) return false
+  }
+  return true
+}
+
+/** 一个 composer 对应一个 scroll 区域（DSH 0.1.1+）；不回退到 document。
+ *  两个重放入口：apply 无条件全量重放；sync 供渲染路径调用，折叠相关状态没变就跳过。 */
+export function mountMemoryFoldView(root: HTMLElement, read: () => FoldViewState): { apply: () => void; sync: () => void; dispose: () => void } {
   const toggle = (id: string): void => read().toggle(id)
   const toggleInj = (id: string): void => read().toggleInj(id)
   let disposed = false
+  /** 上次成功应用时的状态（#144）：渲染路径去重的依据；派生出的 watchKeys /
+   *  pendingTurns 是 observer 过滤的输入。 */
+  let lastApplied: FoldViewState | null = null
+  let lastNotices: readonly DelegateNotice[] = []
+  let watchKeys: ReadonlySet<string> = new Set()
+  let pendingTurns: ReadonlySet<string> | null = null
   const apply = (): void => {
     if (disposed) return
     const state = read()
+    // 本次应用完成前范围未知：observer 把任何行的挂载都当作相关（宁可多重放）。
+    pendingTurns = null
     // #109：折叠把行 display:none 后容器高度骤减，但滚动区不重算 scrollHeight——
     // 折叠时用户贴底的话视口留在原 scrollTop，下方留一整片空白（刷新才恢复）。
     // 前后各读一次 scrollHeight（读属性本身逼浏览器重排），变矮且折叠前贴底（距底
@@ -697,13 +747,60 @@ export function mountMemoryFoldView(root: HTMLElement, read: () => FoldViewState
     applyFoldState(containers, state.groups, state.expanded, toggle, state.snapshot)
     applyInjectionFold(containers, state.injGroups, state.injExpanded, toggleInj)
     // 状态同步后重新计算，避免重放上次已计算的 running 值。
-    applyDelegateNotices(containers, computeDelegateNotices(state.snapshot))
+    const notices = computeDelegateNotices(state.snapshot)
+    applyDelegateNotices(containers, notices)
     applyTurnNavHiding(root, state.memTurns)
     const after = root.scrollHeight
     if (after < before && nearBottom) root.scrollTop = root.scrollHeight
+    // #144：给 observer 过滤记账（判据见 client-fold-observer.ts）——要盯的行 key，
+    // 以及锚点还没落到 DOM 的组所在 turn（落点行未挂载，挂载后要补横条）。
+    const placed = new Set<string>()
+    for (const container of containers) {
+      for (const anchor of flowElements(container, `[${ANCHOR_ATTR}]`)) placed.add(anchor.getAttribute(ANCHOR_ATTR) ?? '')
+      for (const anchor of flowElements(container, `[${INJ_ANCHOR_ATTR}]`)) placed.add(anchor.getAttribute(INJ_ANCHOR_ATTR) ?? '')
+    }
+    const keys = new Set<string>()
+    const waiting = new Set<string>()
+    for (const group of state.groups) {
+      keys.add(group.id)
+      for (const key of group.keys) keys.add(key)
+      if (!placed.has(group.id) && typeof group.turn === 'number') waiting.add(String(group.turn))
+    }
+    for (const group of state.injGroups) {
+      keys.add(group.id)
+      if (!placed.has(group.id) && typeof group.turn === 'number') waiting.add(String(group.turn))
+    }
+    for (const notice of notices) keys.add(notice.id)
+    watchKeys = keys
+    pendingTurns = waiting
+    // 展开集合存副本：测试宿主会原地改同一个 Set，按值比才可靠。
+    lastApplied = { ...state, expanded: new Set(state.expanded) }
+    lastNotices = notices
+  }
+  /** 渲染路径入口（#144）：dock 每个 delta 都会重渲染，而 apply 开头的 scrollHeight
+   *  读发生在 React 提交阶段——宿主刚改完 DOM、样式 / 布局全是脏的，这一读等于把
+   *  整个会话的 Recalculate style + Layout 就地强制算一遍（0.36 实测占流式段主线程
+   *  ~29%）。折叠相关状态没变就不重放；DOM 侧的变动由 observer 路径兜底。 */
+  const sync = (): void => {
+    if (disposed) return
+    const state = read()
+    // 展开的卡片是原始行的克隆，要跟着行内容走——有展开时不省（与旧版行为一致）。
+    if (lastApplied !== null && lastApplied.expanded.size === 0 && state.expanded.size === 0
+      && sameFoldState(lastApplied, state)
+      && sameDelegateNotices(lastNotices, computeDelegateNotices(state.snapshot))) return
+    apply()
   }
   let timer = 0
-  const observer = new MutationObserver(() => {
+  const observer = new MutationObserver((records) => {
+    if (disposed) return
+    // #144：与折叠无关的变动（普通行的文本 / 新挂的普通行）不重放。展开状态取自上次
+    // 应用：展开必经渲染路径先重放，observer 回调晚于同一次提交。
+    if (!foldMutationMatters(records, {
+      all: lastApplied === null || lastApplied.expanded.size > 0,
+      root,
+      keys: watchKeys,
+      pendingTurns,
+    })) return
     window.clearTimeout(timer)
     timer = window.setTimeout(apply, 80)
   })
@@ -713,6 +810,7 @@ export function mountMemoryFoldView(root: HTMLElement, read: () => FoldViewState
   apply()
   return {
     apply,
+    sync,
     dispose: () => {
       disposed = true
       window.clearTimeout(timer)
@@ -797,7 +895,7 @@ export function MemoryFoldDock(props: {
       view.dispose()
     }
   }, [])
-  useLayoutEffect(() => { viewRef.current?.apply() })
+  useLayoutEffect(() => { viewRef.current?.sync() })
 
   return createElement('span', { ref: sentinelRef, 'data-meow-memory-dock': '', style: { display: 'none' } })
 }
