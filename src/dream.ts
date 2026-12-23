@@ -32,7 +32,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getDb, projectList, withTempDb, type Level, type MemoryRow } from './db.js'
@@ -415,6 +415,11 @@ export function disposeDreamHeartbeats(): void {
 export function startWindowDream(ctx: Context, agent: { session?: { header?: { id?: string } } }, workspace: string, dir = '.dsh-meow', onDreamState?: DreamStateCallback, rulesReviewDays: number = DEFAULT_RULES_REVIEW_DAYS): boolean {
   const sessionId = agent.session?.header?.id
   if (!sessionId) return false
+  const oversize = dreamTranscriptOversize(sessionId)
+  if (oversize !== null) {
+    dreamLog(workspace, dir, `dream skip-oversize sid=${shortSessionId(sessionId)} bytes=${oversize.size} limit=${DREAM_MAX_TRANSCRIPT_BYTES} path=${oversize.path}`)
+    return false
+  }
   const db = getDb(workspace, dir)
   const rounds = collectDreamRounds(db, sessionId, workspace, dir, rulesReviewDays)
   if (rounds.length === 0) {
@@ -635,6 +640,8 @@ export function dreamTool(ctx: Context, dir = '.dsh-meow', onDreamState?: DreamS
       const ok = startWindowDream(ctx, exec.agent, workspace, dir, onDreamState, rrd)
       if (ok) return { ok, note: '整理任务已在后台启动，会话流中的任务气泡会显示进度与完成状态。' }
       const sessionId = exec.agent.session?.header?.id
+      const oversize = typeof sessionId === 'string' ? dreamTranscriptOversize(sessionId) : null
+      if (oversize !== null) return { ok: false, note: oversizeDreamNote(oversize) }
       const lease = typeof sessionId === 'string' ? getDb(workspace, dir).getDreamLease(sessionId) : null
       return {
         ok,
@@ -702,6 +709,8 @@ export function dreamCommandDefinition(ctx: Context, dir = '.dsh-meow', onDreamS
       const rrd = typeof rulesReviewDays === 'function' ? rulesReviewDays() : rulesReviewDays
       const ok = startWindowDream(ctx, agent, workspace, dir, onDreamState, rrd)
       if (ok) return { kind: 'success', text: '🧠 dream 已触发：整理任务已在后台运行，会话流中的任务气泡会显示进度与完成状态。' }
+      const oversize = dreamTranscriptOversize(header.id)
+      if (oversize !== null) return { kind: 'error', text: `dream 未启动：${oversizeDreamNote(oversize)}` }
       const lease = getDb(workspace, dir).getDreamLease(header.id)
       return lease !== null
         ? { kind: 'error', text: '本窗口已有 dream 任务在进行中（或待补收尾），未重复启动。' }
@@ -872,12 +881,19 @@ export function isDreamSuppressed(cfg: DreamConfig, date = new Date()): boolean 
   return false
 }
 
-/** 读会话持久化日志里最近一次 request/header 的路由。物理层与
- *  dsh-session-persistence-jsonl 同构（多帧 zstd 容器，逐帧解压），复用 migrate-v0
- *  的逐帧解压器；文件缺失/损坏/字段不合一律返回 null，绝不抛（调用方在 sweep 链上）。 */
-function readLastRouteFromSessionLog(sessionId: string): { provider: string; model: string } | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return null // sid 拼路径前的防御（来自 windows 表，正常恒过）
+/** 自动整理不读超过此大小的会话记录：框架必须整份解压才能找到路由或喂给模型，
+ *  压缩文件稍大就可能把 Host 主进程推到内存上限。超过时保留记忆，只跳过本次 dream。 */
+export const DREAM_MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+
+export interface OversizedDreamTranscript {
+  path: string
+  size: number
+}
+
+function listSessionLogFiles(sessionId: string): OversizedDreamTranscript[] {
+  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return [] // sid 拼路径前的防御（来自 windows 表，正常恒过）
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const files: OversizedDreamTranscript[] = []
   for (const rootName of ['sessions', 'archived-sessions']) {
     const root = join(home, rootName)
     let projDirs: string[]
@@ -890,29 +906,57 @@ function readLastRouteFromSessionLog(sessionId: string): { provider: string; mod
     for (const proj of projDirs) {
       // 两代文件名并存（v4 现行 / v0 旧名），与 migrate-v0 listSessionFiles 同款兼容
       for (const file of [join(root, proj, sessionId, 'session.v4.jsonl.zstd'), join(root, proj, sessionId, 'session.jsonl.zstd')]) {
-        if (!existsSync(file)) continue
         try {
-          const lines = decompressAllFrames(readFileSync(file)).toString('utf8').split('\n')
-          for (let i = lines.length - 1; i >= 0; i--) {
-            const line = lines[i]
-            if (!line.includes('"request/header"')) continue
-            let ev: { data?: { header?: { config?: { provider?: unknown; model?: unknown } } } }
-            try {
-              ev = JSON.parse(line) as typeof ev
-            } catch {
-              continue
-            }
-            const cfg = ev?.data?.header?.config
-            if (
-              cfg !== undefined && cfg !== null &&
-              typeof cfg.provider === 'string' && cfg.provider.length > 0 &&
-              typeof cfg.model === 'string' && cfg.model.length > 0
-            ) return { provider: cfg.provider, model: cfg.model }
-          }
+          const stat = statSync(file)
+          if (stat.isFile()) files.push({ path: file, size: stat.size })
         } catch {
-          /* 单文件损坏/解压失败：试下一个候选 */
+          /* 缺失/不可读：无此候选 */
         }
       }
+    }
+  }
+  return files
+}
+
+export function dreamTranscriptOversize(sessionId: string, maxBytes = DREAM_MAX_TRANSCRIPT_BYTES): OversizedDreamTranscript | null {
+  let largest: OversizedDreamTranscript | null = null
+  for (const file of listSessionLogFiles(sessionId)) {
+    if (file.size > maxBytes && (largest === null || file.size > largest.size)) largest = file
+  }
+  return largest
+}
+
+function oversizeDreamNote(oversize: OversizedDreamTranscript): string {
+  const mib = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+  return `本窗口的会话记录约 ${mib(oversize.size)}，超过 dream 读取上限 ${mib(DREAM_MAX_TRANSCRIPT_BYTES)}；为保护内存已跳过，记忆未作改动。`
+}
+
+/** 读会话持久化日志里最近一次 request/header 的路由。物理层与
+ *  dsh-session-persistence-jsonl 同构（多帧 zstd 容器，逐帧解压），复用 migrate-v0
+ *  的逐帧解压器；文件缺失/损坏/字段不合一律返回 null，绝不抛（调用方在 sweep 链上）。 */
+function readLastRouteFromSessionLog(sessionId: string): { provider: string; model: string } | null {
+  for (const { path: file, size } of listSessionLogFiles(sessionId)) {
+    if (size > DREAM_MAX_TRANSCRIPT_BYTES) continue // 不为了取路由把整份超大记录读进内存
+    try {
+      const lines = decompressAllFrames(readFileSync(file)).toString('utf8').split('\n')
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]
+        if (!line.includes('"request/header"')) continue
+        let ev: { data?: { header?: { config?: { provider?: unknown; model?: unknown } } } }
+        try {
+          ev = JSON.parse(line) as typeof ev
+        } catch {
+          continue
+        }
+        const cfg = ev?.data?.header?.config
+        if (
+          cfg !== undefined && cfg !== null &&
+          typeof cfg.provider === 'string' && cfg.provider.length > 0 &&
+          typeof cfg.model === 'string' && cfg.model.length > 0
+        ) return { provider: cfg.provider, model: cfg.model }
+      }
+    } catch {
+      /* 单文件损坏/解压失败：试下一个候选 */
     }
   }
   return null
@@ -997,6 +1041,11 @@ export async function resumeAndDream(ctx: Context, sessionId: string, workspace:
   if (resumeBackoffActive(sessionId)) return // not-found 退避期内：静默跳过
   resumeInFlight.add(sessionId)
   try {
+    const oversize = dreamTranscriptOversize(sessionId)
+    if (oversize !== null) {
+      log(`dream skip-oversize resume sid=${sid} bytes=${oversize.size} limit=${DREAM_MAX_TRANSCRIPT_BYTES} path=${oversize.path}`)
+      return
+    }
     // The ordinary-session owner restores model selection, the preset and its tools.
     // Raw factory resume, even with a model, omits the preset and scoped tools.
     const sessionsSvc = (ctx as { get?: (name: string) => unknown }).get?.('sessionController') as
@@ -1144,6 +1193,11 @@ function sweepWorkspaceSessions(
     // （空闲判定完全按窗口自身 last_event_time，与全局/其他窗口活动无关，
     //   避免活跃窗口拖累已空闲窗口导致 dream 永不触发。）
     if (Date.now() - w.last_event_time < cfg.idleMinutes * 60_000) continue
+    const oversize = dreamTranscriptOversize(sessionId)
+    if (oversize !== null) {
+      dreamLog(workspace, dir, `dream skip-oversize sweep sid=${shortSessionId(sessionId)} bytes=${oversize.size} limit=${DREAM_MAX_TRANSCRIPT_BYTES} path=${oversize.path}`)
+      continue
+    }
     const agentsSvc = typeof ctx.get === 'function'
       ? (ctx.get('agents') as { get?: (id: unknown) => unknown } | undefined)
       : undefined
