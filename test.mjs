@@ -532,6 +532,35 @@ check('check gate passes after interval', dbW.claimCheckGate(0) === true)
   rmSync(wsR4, { recursive: true, force: true })
 }
 
+// #155: a sweep starts at most one dream from cold windows, across workspaces; failed resumes don't use up the turn
+{
+  const roots = [mkdtempSync(join(tmpdir(), 'mm-sweep-cold-a-')), mkdtempSync(join(tmpdir(), 'mm-sweep-cold-b-'))]
+  const ids = ['win-cold-broken', 'win-cold-2', 'win-cold-3']
+  const home = [roots[0], roots[0], roots[1]]
+  ids.forEach((id, i) => {
+    const db = getDb(home[i], '.dsh-meow')
+    db.touchWindow(id, home[i], Date.now() - 4 * 3600_000)
+    db.insert({ level: 'fact', content: 'cold window memory', project: 'dsh', source_session: id, created_at: 100 })
+  })
+  const calls = []
+  const dreams = []
+  const ctx = { get: (name) => (name === 'sessionController' ? { resolveAgent: async (id) => {
+    calls.push(id)
+    if (id === ids[0]) throw new Error('corrupt session log')
+    return { agent: { session: { header: { id } }, steer: () => { dreams.push(id) } } }
+  } } : undefined) }
+  const cfg = { enabled: true, idleMinutes: 180, checkMinutes: 15, suppressWindows: [], suppressLeadMinutes: 15, timeZone: 'UTC', rulesReviewDays: 2 }
+  const index = new Map(ids.map((id, i) => [id, home[i]]))
+  const sweep = async () => { dreamSweepOnce(ctx, cfg, '.dsh-meow', index); await new Promise((r) => setTimeout(r, 20)) }
+  await sweep()
+  check('sweep cold: one dream per sweep (#155)', dreams.join() === ids[1], `dreams=${dreams.join()}`)
+  check('sweep cold: a failed resume moves on, windows after the started one are left alone', calls.join() === ids.slice(0, 2).join(), `calls=${calls.join()}`)
+  await sweep()
+  check('sweep cold: the next window gets the next sweep', dreams.join() === ids.slice(1).join(), `dreams=${dreams.join()}`)
+  closeAllDbs()
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+}
+
 // Legacy Hosts expose agents.resume but no ordinary-session controller.
 {
   const ws = mkdtempSync(join(tmpdir(), 'mm-legacy-resume-'))

@@ -990,11 +990,12 @@ const autoDreamSkipWindows = new Set<string>()
 /** resolveAgent 返回形状告警去重（进程级）：形状不认识的宿主每个窗口只记一次日志。 */
 const resumeShapeWarned = new Set<string>()
 
-export async function resumeAndDream(ctx: Context, sessionId: string, workspace: string, dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig): Promise<void> {
+/** 返回是否已启动一次 dream。 */
+export async function resumeAndDream(ctx: Context, sessionId: string, workspace: string, dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig): Promise<boolean> {
   const log = (msg: string): void => dreamLog(workspace, dir, msg)
   const sid = shortSessionId(sessionId)
-  if (resumeInFlight.has(sessionId)) return
-  if (resumeBackoffActive(sessionId)) return // not-found 退避期内：静默跳过
+  if (resumeInFlight.has(sessionId)) return false
+  if (resumeBackoffActive(sessionId)) return false // not-found 退避期内：静默跳过
   resumeInFlight.add(sessionId)
   try {
     // The ordinary-session owner restores model selection, the preset and its tools.
@@ -1017,7 +1018,7 @@ export async function resumeAndDream(ctx: Context, sessionId: string, workspace:
           const keys = r !== null && typeof r === 'object' ? Object.keys(r).join(',') : String(r)
           log(`check resume owner sid=${sid} 未识别的 resolveAgent 返回形状（keys=${keys}）-> 本周期跳过，不记永久跳过`)
         }
-        return
+        return false
       }
       if ('error' in r) throw new Error(String((r as { error?: { message?: string } }).error?.message ?? 'resolveAgent error'))
       agent = (r as { agent?: unknown }).agent
@@ -1028,7 +1029,7 @@ export async function resumeAndDream(ctx: Context, sessionId: string, workspace:
         | undefined
       if (agentsSvc === undefined || typeof agentsSvc.resume !== 'function') {
         log(`check agent-resume-unavailable sid=${sid} service=${agentsSvc ? 'yes' : 'no'}`)
-        return
+        return false
       }
       const route = resolveResumeRoute(ctx, sessionId)
       if (route === null) log(`check resume no-route sid=${sid} -> resume without agentOptions (turn-failed 兜底)`)
@@ -1045,26 +1046,27 @@ export async function resumeAndDream(ctx: Context, sessionId: string, workspace:
       // An unusable identity must not start a dream or be retried by every sweep.
       autoDreamSkipWindows.add(sessionId)
       log(`check resume unusable-agent sid=${sid} -> skip`)
-      return
+      return false
     }
     log(`check agent-resumed sid=${sid}`)
     if (isSubagentAgent(agent)) {
       autoDreamSkipWindows.add(sessionId)
       log(`check resume skip-subagent sid=${sid}`)
-      return // 子代理会话不是 dream 目标（dream 只归主窗口）
+      return false // 子代理会话不是 dream 目标（dream 只归主窗口）
     }
     const db = getDb(workspace, dir)
     const w = db.getWindow(sessionId)
-    if (!w || !windowNeedsDream(w)) return // 恢复期间超 24h / 已 dream 过
-    if (Date.now() - w.last_event_time < cfg.idleMinutes * 60_000) return // 恢复期间窗口被碰，空闲不足
-    if (db.getDreamLease(sessionId) !== null) return // 恢复期间别处已启动 dream
-    startWindowDream(ctx, agent as { session?: { header?: { id?: string } } }, workspace, dir, onDreamState, cfg.rulesReviewDays)
+    if (!w || !windowNeedsDream(w)) return false // 恢复期间超 24h / 已 dream 过
+    if (Date.now() - w.last_event_time < cfg.idleMinutes * 60_000) return false // 恢复期间窗口被碰，空闲不足
+    if (db.getDreamLease(sessionId) !== null) return false // 恢复期间别处已启动 dream
+    return startWindowDream(ctx, agent as { session?: { header?: { id?: string } } }, workspace, dir, onDreamState, cfg.rulesReviewDays)
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     // 'session not found' = 会话文件不在本实例 home（跨实例/已删除）：永久性失败，
     // 记退避止血；其余错误（瞬时异常）不退避，下周期照常重试。
     if (msg.includes('not found')) markResumeFailed(sessionId)
     log(`check agent-resume-failed sid=${sid} err=${msg}`)
+    return false
   } finally {
     resumeInFlight.delete(sessionId)
   }
@@ -1097,20 +1099,38 @@ export function dreamSweepOnce(ctx: Context, cfg: DreamConfig, dir: string, wind
     if (list === undefined) byWorkspace.set(workspace, [sessionId])
     else list.push(sessionId)
   }
+  const cold: ColdWindow[] = []
   for (const [workspace, sessionIds] of byWorkspace) {
     let started = false
     try {
       withTempDb(workspace, dir, (db) => {
-        started = sweepWorkspaceSessions(ctx, cfg, db, workspace, sessionIds, dir, onDreamState)
+        started = sweepWorkspaceSessions(ctx, cfg, db, workspace, sessionIds, dir, cold, onDreamState)
       })
     } catch {
       continue // 该工作区库不可用（被占用/损坏）：跳过，下轮再试
     }
     if (started) return // 一轮一个窗口
   }
+  void resumeColdWindows(ctx, cold, dir, onDreamState, cfg)
 }
 
-/** 单工作区的窗口遍历（dreamSweepOnce 的执行体）；返回是否已启动一次 dream。 */
+/** 逐个恢复冷窗口，真正起了一个 dream 就停（#155：一轮一个窗口）。恢复失败 / 无可整理的
+ *  窗口不占名额，继续试下一个。 */
+async function resumeColdWindows(ctx: Context, cold: readonly ColdWindow[], dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig): Promise<void> {
+  for (const { sessionId, workspace } of cold) {
+    dreamLog(workspace, dir, `check agent-missing sid=${shortSessionId(sessionId)} -> try resume`)
+    if (await resumeAndDream(ctx, sessionId, workspace, dir, onDreamState, cfg)) return
+  }
+}
+
+/** 够格 dream 但进程内没有 agent 的窗口。 */
+interface ColdWindow {
+  sessionId: string
+  workspace: string
+}
+
+/** 单工作区的窗口遍历（dreamSweepOnce 的执行体）；返回是否已启动一次 dream。
+ *  需要 resume 的窗口只登记进 cold，由 dreamSweepOnce 扫完后逐个恢复。 */
 function sweepWorkspaceSessions(
   ctx: Context,
   cfg: DreamConfig,
@@ -1118,6 +1138,7 @@ function sweepWorkspaceSessions(
   workspace: string,
   sessionIds: readonly string[],
   dir: string,
+  cold: ColdWindow[],
   onDreamState?: DreamStateCallback,
 ): boolean {
   for (const sessionId of sessionIds) {
@@ -1155,8 +1176,7 @@ function sweepWorkspaceSessions(
       // （factory.resume，与 GUI 打开会话同路径）后再 dream——挂着的窗口不因重启
       // 丢 dream 资格（2026-09-01 用户拍板）。fire-and-forget：不阻塞本轮检查，
       // resumeInFlight 防重入，失败静默降级为旧行为（只跳过不 dream）。
-      dreamLog(workspace, dir, `check agent-missing sid=${shortSessionId(sessionId)} -> try resume`)
-      void resumeAndDream(ctx, sessionId, workspace, dir, onDreamState, cfg)
+      cold.push({ sessionId, workspace })
       continue
     }
     if (isSubagentAgent(agent)) {
