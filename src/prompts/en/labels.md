@@ -29,6 +29,8 @@
 - dream.row.none: (none)
 - dream.row.updated: updated {time}
 - dream.row.verified: verified {time}
+- dream.row.truncated: … (entry too long, display truncated; original rendered text was {bytes} bytes; use memory_read with the entry id for the full content)
+- dream.batch.note: [Batched consolidation] This window has many entries, so only one batch is sent now ({index}/{total}). Review only the entries listed in this batch; later batches will follow. Do not archive or rewrite entries absent from this batch, and do not declare the whole consolidation complete yet.
 - dream.topic.empty: (no topic memories in this group yet — look back over the conversation, and if there is a new topic, create it following guideline 2 below)
 - project.unlabeled: unlabeled
 - project.header: [project: {name}]

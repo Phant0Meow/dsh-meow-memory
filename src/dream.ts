@@ -21,9 +21,9 @@
  *   09:00–12:00、14:00–18:00，API 峰谷电价峰时，及各自开始前 15 分钟）时不触发，
  *   等峰时结束后的下一个检查周期自然触发。进行中的 dream 不打断，只挡新启动；
  *   手动 memory_dream 不受峰时抑制。
- * - 串行：同一时刻只有一个进行中的 dream 任务；旧窗口（进程重启后无 live agent）
- *   会尝试从 session persistence 恢复 agent 再照常 dream（2026-09-01 用户拍板：
- *   符合条件就自动触发，不需要人碰窗口；恢复失败只记日志降级，绝不新建会话）。
+ * - 串行：同一时刻只有一个进行中的 dream 任务。自动检查只整理仍在内存里的活跃主窗口；
+ *   休眠窗口不恢复、不唤醒（2026-12-24：恢复会解开整份持久日志，曾导致宿主 OOM）。
+ *   用户重新打开窗口后它才会重新成为自动整理候选；手动触发仍只作用于当前活跃窗口。
  *
  * 冲突处理：memory_search 返回 top-k 后按 updated_at 重排 + 顶部提示；
  * agent 据"记忆时间戳"判断新旧（工具层乐观锁留待迭代）。
@@ -76,12 +76,29 @@ export interface DreamGroup {
   rows: MemoryRow[]
 }
 
-/** 一轮 = 一种记忆类型（原子 / topic / 项目总结）。 */
+/** 一批记忆渲染后的上限；超出就拆成下一组，避免 dream 一次把整库塞进上下文。 */
+export const DREAM_MAX_MESSAGE_BYTES = 64 * 1024
+
+/** 留给头部、指导文案、组标记和动态替换的余量；列表本身最多占 40 KiB。 */
+const DREAM_BATCH_CONTENT_BYTES = 40 * 1024
+const DREAM_MAX_ROW_BYTES = 8 * 1024
+const DREAM_MAX_GROUP_NAME_BYTES = 512
+const DREAM_MAX_PROJECT_LIST_BYTES = 16 * 1024
+
+export interface DreamBatch {
+  /** 同类型批次内的零基序号。 */
+  index: number
+  total: number
+}
+
+/** 一轮 = 一种记忆类型（原子 / topic / 项目总结）；大批次会拆成多个连续的同类型组。 */
 export interface DreamRound {
   kind: 'atomic' | 'topic' | 'project-summary'
   groups: DreamGroup[]
   /** 仅 project-summary 轮：本窗口涉及的项目名清单（AI 逐个调 memory_project 复查）。 */
   projects?: string[]
+  /** 同类条目被预算拆成多批时标记批次；单批轮次不写，保持旧计划快照兼容。 */
+  batch?: DreamBatch
 }
 
 /** 绝对时间戳（UTC 分钟级，与封存时间戳一致）。
@@ -155,8 +172,13 @@ export function collectDreamRounds(
     if (r.source_session === sessionId || seen.has(r.id)) topic.push(r)
   }
   const rounds: DreamRound[] = []
-  if (atomic.length > 0) rounds.push({ kind: 'atomic', groups: groupByProject(atomic) })
-  rounds.push({ kind: 'topic', groups: groupByProject(topic) }) // topic 轮默认触发（空轮也让 AI 回顾建新 topic）
+  const lbl = (key: string, params?: Record<string, string>): string => fillTemplate(keyedValue('labels', key), params)
+  const kwLabel = lbl('dream.row.keywordsLabel')
+  const noneLabel = lbl('dream.row.none')
+  // 每批至多 DREAM_BATCH_CONTENT_BYTES 的渲染内容；计划快照保存同一批切法，
+  // group_idx 仍是平面下标，复查确认/推进/恢复无需识别逻辑轮次。
+  if (atomic.length > 0) rounds.push(...budgetedRounds('atomic', groupByProject(atomic), kwLabel, noneLabel, lbl))
+  rounds.push(...budgetedRounds('topic', groupByProject(topic), kwLabel, noneLabel, lbl)) // topic 默认触发（空轮也让 AI 回顾建新 topic）
   // 第 3 轮=项目总结：项目集合=候选条目 project 并集（projectList 自动排除 全局/未标记）。
   // #134 后清单只含 active：正常路径轮次计划在 start 时快照（#69），前序轮归档不会让
   // 轮数中途变化；快照缺失的降级重算路径下，前序轮刚归档的条目不再出现在后续清单里
@@ -167,9 +189,28 @@ export function collectDreamRounds(
   return rounds
 }
 
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  if (Buffer.byteLength(text) <= maxBytes) return text
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (Buffer.byteLength(text.slice(0, mid)) <= maxBytes) lo = mid
+    else hi = mid - 1
+  }
+  if (lo > 0 && /[\uD800-\uDBFF]/.test(text[lo - 1])) lo--
+  return text.slice(0, lo)
+}
+
+function groupDisplayName(name: string): string {
+  return truncateUtf8(name, DREAM_MAX_GROUP_NAME_BYTES)
+}
+
 /** 单条目展示行（原文视图）：元数据头 + 完整 id + 两个时间戳 + 关键词行。
  *  「最后更新」=内容最后一次被改写；「上次确认」=上一次整理复查认为仍然正确。
- *  文案由调用方传入（labels.md：dream.row.*）。 */
+ *  文案由调用方传入（labels.md：dream.row.*）。病态长条目也必须有界，
+ *  截断时保留开头元数据与 id，并提示用 memory_read 查看全文。 */
 function formatRow(r: MemoryRow, kwLabel: string, noneLabel: string, lbl: (key: string, params?: Record<string, string>) => string): string {
   const head = r.content.replace(/\s+/g, ' ').trim()
   const meta = [r.level]
@@ -182,7 +223,66 @@ function formatRow(r: MemoryRow, kwLabel: string, noneLabel: string, lbl: (key: 
   // 关键词行：AI 要核查/重写关键词（判断 6），必须先把现有关键词给它看。
   const kw = (r.keywords ?? []).filter((k) => typeof k === 'string' && k.length > 0)
   const kwLine = kw.length > 0 ? kw.join(', ') : noneLabel
-  return `- [${meta.join(' ')}] ${head}\n  ${kwLabel} ${kwLine}`
+  const row = `- [${meta.join(' ')}] ${head}\n  ${kwLabel} ${kwLine}`
+  const bytes = Buffer.byteLength(row)
+  if (bytes <= DREAM_MAX_ROW_BYTES) return row
+  const suffix = lbl('dream.row.truncated', { bytes: String(bytes) })
+  return truncateUtf8(row, DREAM_MAX_ROW_BYTES - Buffer.byteLength(suffix)) + suffix
+}
+
+/** 按渲染后的 UTF-8 字节数装箱：项目组顺序、组内条目顺序不变；只有放不下时才断开，
+ *  并允许同一个 project 跨相邻批次。单个病态条目已先截断，因此至少能独立放进一批。 */
+function packDreamGroups(
+  groups: DreamGroup[],
+  budgetBytes: number,
+  kwLabel: string,
+  noneLabel: string,
+  lbl: (key: string, params?: Record<string, string>) => string,
+): DreamGroup[][] {
+  const chunks: DreamGroup[][] = []
+  let batch: DreamGroup[] = []
+  let bytes = 0
+  const newGroup = (name: string): DreamGroup => ({ name, rows: [] })
+  const headerBytes = (name: string): number => Buffer.byteLength(`${lbl('dream.groupHeader', { name: name === '' ? lbl('dream.groupUnlabeled') : groupDisplayName(name) })}\n`)
+  for (const group of groups) {
+    const head = headerBytes(group.name)
+    let current: DreamGroup | null = null
+    for (const row of group.rows) {
+      const rowBytes = Buffer.byteLength(formatRow(row, kwLabel, noneLabel, lbl))
+      let cost = current === null ? (batch.length > 0 ? 2 : 0) + head + rowBytes : 1 + rowBytes
+      if (bytes > 0 && bytes + cost > budgetBytes) {
+        chunks.push(batch)
+        batch = []
+        bytes = 0
+        current = null
+        cost = head + rowBytes
+      }
+      if (current === null) {
+        current = newGroup(group.name)
+        batch.push(current)
+      }
+      current.rows.push(row)
+      bytes += cost
+    }
+  }
+  if (batch.length > 0) chunks.push(batch)
+  return chunks
+}
+
+function budgetedRounds(
+  kind: 'atomic' | 'topic',
+  groups: DreamGroup[],
+  kwLabel: string,
+  noneLabel: string,
+  lbl: (key: string, params?: Record<string, string>) => string,
+): DreamRound[] {
+  if (groups.length === 0) return [{ kind, groups: [] }]
+  const chunks = packDreamGroups(groups, DREAM_BATCH_CONTENT_BYTES, kwLabel, noneLabel, lbl)
+  return chunks.map((chunk, index) => ({
+    kind,
+    groups: chunk,
+    ...(chunks.length > 1 ? { batch: { index, total: chunks.length } } : {}),
+  }))
 }
 
 /** 第 2 轮（topic）与第 1/3 轮的指导文案已外置（v0.19.0）：prompts/zh/dream-topic.md /
@@ -198,6 +298,8 @@ export function buildDreamMessage(
 ): ReturnType<typeof createUserMessage> {
   const round = rounds[idx]
   const lbl = (key: string, params?: Record<string, string>): string => fillTemplate(keyedValue('labels', key), params)
+  const kwLabel = lbl('dream.row.keywordsLabel')
+  const noneLabel = lbl('dream.row.none')
   // #95：组标记。AI 的本组终稿回复第一行必须原样携带它——客户端展开折叠条时按
   // 标记切段，三组产出同条可见（此前第 2/3 组走 steering 不渲染，产出埋没在
   // 过渡话里）。标签用 dream.round.* 本地化名，与 dream-header 的 N/M 同源。
@@ -215,21 +317,30 @@ export function buildDreamMessage(
   ]
   if (round.kind === 'project-summary') {
     // 项目总结轮：不带条目列表——AI 自己逐个调 memory_project 看当前项目描述（用户拍板 2026-08-22）。
-    lines.push(...resolveSlotText('dream-project-summary', { projects: (round.projects ?? []).join('、'), groupMarker }).split('\n'))
+    lines.push(...resolveSlotText('dream-project-summary', {
+      projects: truncateUtf8((round.projects ?? []).join('、'), DREAM_MAX_PROJECT_LIST_BYTES),
+      groupMarker,
+    }).split('\n'))
   } else {
-    const kwLabel = lbl('dream.row.keywordsLabel')
-    const noneLabel = lbl('dream.row.none')
     const groupsText = round.groups
       .map((g) => {
-        const name = g.name === '' ? lbl('dream.groupUnlabeled') : g.name
+        const name = g.name === '' ? lbl('dream.groupUnlabeled') : groupDisplayName(g.name)
         return `${lbl('dream.groupHeader', { name })}\n${g.rows.map((r) => formatRow(r, kwLabel, noneLabel, lbl)).join('\n')}`
       })
       .join('\n\n')
+    const batchNote = round.batch === undefined
+      ? ''
+      : `${lbl('dream.batch.note', { index: String(round.batch.index + 1), total: String(round.batch.total) })}\n\n`
     // 列表块：有组 = 空行+组文本（组间空行）；空轮（topic 默认触发）= 换行+提示（对应指导 2）。
-    const listBlock = round.groups.length === 0 ? `\n${lbl('dream.topic.empty')}` : `\n\n${groupsText}`
+    const listBlock = round.groups.length === 0 ? `\n${lbl('dream.topic.empty')}` : `\n\n${batchNote}${groupsText}`
     lines.push(...resolveSlotText(round.kind === 'topic' ? 'dream-topic' : 'dream-atomic', { list: listBlock, groupMarker }).split('\n'))
   }
-  return createUserMessage({ content: [{ type: 'text', text: lines.join('\n') }], source: PLUGIN_SOURCE })
+  const text = lines.join('\n')
+  const bytes = Buffer.byteLength(text)
+  if (bytes > DREAM_MAX_MESSAGE_BYTES) {
+    throw new Error(`dream message ${bytes} bytes exceeds ${DREAM_MAX_MESSAGE_BYTES}-byte budget`)
+  }
+  return createUserMessage({ content: [{ type: 'text', text }], source: PLUGIN_SOURCE })
 }
 
 // ── dream 任务状态（串行：同一时刻一个） ───────────────────────────────────
@@ -982,10 +1093,8 @@ function resolveResumeRoute(ctx: Context, sessionId: string): { provider: string
   return null
 }
 
-/** Restore cold sessions through the ordinary-session owner when available, or
- *  the route-aware agents service on legacy Hosts, then recheck dream eligibility.
- *  Never create a replacement session on failure. The in-flight set prevents
- *  overlapping checks from restoring the same id twice. */
+/** 旧版自动 sweep 使用的冷恢复入口，现保留仅为兼容外部调用与回归夹具；
+ *  自动 dream 不再调用它（休眠窗口绝不自动恢复）。显式调用仍只走有界检查与既有路由。 */
 const resumeInFlight = new Set<string>()
 
 /** resume 永久失败退避（进程级）：'session not found' 的窗口短期不会复活——会话文件
@@ -1205,12 +1314,10 @@ function sweepWorkspaceSessions(
       liveAgents.get(sessionId) ??
       (agentsSvc !== undefined && typeof agentsSvc.get === 'function' ? agentsSvc.get(sessionId) : undefined)
     if (!agent) {
-      // 进程内无该窗口 agent（重启后 liveAgents 清空）：异步从 persistence 恢复
-      // （factory.resume，与 GUI 打开会话同路径）后再 dream——挂着的窗口不因重启
-      // 丢 dream 资格（2026-09-01 用户拍板）。fire-and-forget：不阻塞本轮检查，
-      // resumeInFlight 防重入，失败静默降级为旧行为（只跳过不 dream）。
-      dreamLog(workspace, dir, `check agent-missing sid=${shortSessionId(sessionId)} -> try resume`)
-      void resumeAndDream(ctx, sessionId, workspace, dir, onDreamState, cfg)
+      // 休眠/进程重启后的窗口不自动恢复：Host resume 会重载并解开整份会话日志，
+      // 日志越大内存峰值越高。等用户重新打开窗口、agent 进入内存后再整理；
+      // 这里不调用 sessionController/agents.resume，也不改 last_dream_time。
+      dreamLog(workspace, dir, `check dormant-skip sid=${shortSessionId(sessionId)} no-live-agent`)
       continue
     }
     if (isSubagentAgent(agent)) {
@@ -1256,9 +1363,9 @@ export function dreamSweepTick(ctx: Context, cfg: DreamConfig | (() => DreamConf
 
 /** 后台定时检查（自调度 setTimeout + dispose 清理；cordis 无内置定时器）。
  *  判定纯时间化（用户拍板）：窗口最后发言在 24h 内 且 最后动作不是 dream
- *  （last_dream_time < last_event_time）；不依赖 live agent 存在性。
+ *  （last_dream_time < last_event_time）；须是当前进程已加载的活跃主窗口。
  *  已归档的会话（workspaceRegistry.archivedSessionIds）视为不存在，不 dream（用户拍板）。
- *  执行时尝试取 agent（liveAgents 或 ctx.agents.get），进程重启后取不到 → 跳过（旧窗口精神）。
+ *  休眠或进程重启后未加载的窗口一律跳过，不调用 Host 恢复/解压持久日志。
  *  自调度（issue #26）：checkMinutes 是活值——每 tick 现读现排下一轮（setInterval 的
  *  周期在启动时定型，改配置永远不生效）；cfg 支持对象（兼容旧调用/测试）或 getter
  *  （活配置）。enabled 状态转换打一行日志（静默跳过与没跑在日志里同形，去观测盲点）。 */

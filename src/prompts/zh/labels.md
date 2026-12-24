@@ -29,6 +29,8 @@
 - dream.row.none: （无）
 - dream.row.updated: 最后更新 {time}
 - dream.row.verified: 上次确认 {time}
+- dream.row.truncated: …（此条过长，已截断显示；原始展示文本 {bytes} 字节，完整内容请按条目标识调用 memory_read）
+- dream.batch.note: 【分批整理】本窗口待整理条目较多，本次只发送其中一批（第 {index}/{total} 批）。只处理本批列出的条目；其他批次会随后发送，不要归档或改写未列出的条目，也不要提前宣告全部整理完成。
 - dream.topic.empty: （本组暂无已建立的 topic 记忆——回顾对话历史，如有新 topic 请按下方指导 2 创建）
 - project.unlabeled: 未标记
 - project.header: 【项目：{name}】
