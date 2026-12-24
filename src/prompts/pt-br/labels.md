@@ -29,6 +29,8 @@
 - dream.row.none: (nenhuma)
 - dream.row.updated: atualizada {time}
 - dream.row.verified: confirmada {time}
+- dream.row.truncated: … (entrada longa, exibição truncada; o texto renderizado original tinha {bytes} bytes; use memory_read com o id da entrada para ver o conteúdo completo)
+- dream.batch.note: [Consolidação em lotes] Esta janela tem muitas entradas, por isso apenas um lote é enviado agora ({index}/{total}). Revise apenas as entradas listadas neste lote; os próximos lotes virão depois. Não arquive nem reescreva entradas ausentes deste lote e não declare a consolidação inteira concluída ainda.
 - dream.topic.empty: (ainda não há memórias de topic neste grupo — reveja a conversa e, se houver um novo topic, crie-o seguindo a diretriz 2 abaixo)
 - project.unlabeled: sem rótulo
 - project.header: [project: {name}]
