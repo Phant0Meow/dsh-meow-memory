@@ -4346,6 +4346,173 @@ rmSync(wsNoDb, { recursive: true, force: true })
   rmSync(wsMig, { recursive: true, force: true })
 }
 
+// ── #154 分支会话继承来的记忆任务在就绪时清掉 ──────────────────────────────────
+// 报告人时间线：母会话 T 的收尾阶段把反思任务 followup 进 next-turn（入队事件序号 241），
+// 之后才落 turn/end（242）；分支切在 242。子会话的收件箱投影重放前缀 → next-turn 里
+// 留着那条任务，而消费事件（244）和整个反思轮都在切点外。这里按宿主 foldInboxSplice
+// 的规则重放 splice 事件来模拟子会话的收件箱，remove 则像宿主那样落一条 canceled splice。
+{
+  const { purgeInheritedMemoryTasks } = await import('./lib/index.js')
+  const MEOW = { kind: 'plugin:meow-memory' }
+  const task = (id, marker) => ({ id, source: MEOW, content: [{ type: 'text', text: `${marker} 记忆反思任务` }] })
+  const splice = (target, start, inserted, removedCount) => ({ type: 'agent/inbox/spliced', data: { target, start, ...(removedCount ? { removedCount } : {}), inserted } })
+  const projectInbox = (events) => {
+    const q = { 'next-turn': [], 'next-step': [] }
+    for (const e of events) {
+      if (e.type !== 'agent/inbox/spliced') continue
+      q[e.data.target].splice(e.data.start, e.data.removedCount ?? 0, ...e.data.inserted)
+    }
+    return q
+  }
+  /** 分支会话：inherited = 母会话被复制的前缀，own = 子会话建立后自己的事件；read = 宿主提供哪种读法 */
+  const mkFork = ({ inherited = [], own = [], header = {}, read = 'readEvents', readFails = false, noRemove = false } = {}) => {
+    const ownEvents = own.slice()
+    const q = projectInbox([...inherited, ...ownEvents])
+    const stats = { reads: 0, removed: [] }
+    const session = {
+      header: { id: 'session-15400000-0000-0000-0000-000000000000', cwd: ws, isSeeded: true, ...header },
+      inheritedEventCount: inherited.length,
+      ownEvents: () => { stats.reads++; return ownEvents },
+      snapshotEvents: (from = 0) => { stats.reads++; return [...inherited, ...ownEvents].slice(from) },
+      readEvents: async (from = 0) => { stats.reads++; if (readFails) throw new Error('projection registration is not active'); return [...inherited, ...ownEvents].slice(from) },
+    }
+    if (read !== 'readEvents') delete session.readEvents
+    if (read === 'none') { delete session.ownEvents; delete session.snapshotEvents }
+    const inbox = {
+      get nextTurn() { return q['next-turn'] },
+      get nextStep() { return q['next-step'] },
+      remove: noRemove ? undefined : (id) => {
+        for (const target of ['next-turn', 'next-step']) {
+          const i = q[target].findIndex((m) => m.id === id)
+          if (i < 0) continue
+          q[target].splice(i, 1)
+          ownEvents.push(splice(target, i, [], 1))
+          stats.removed.push(id)
+          return true
+        }
+        return false
+      },
+    }
+    return { agent: { session, inbox }, q, stats }
+  }
+  const endSeed = { type: 'session/end-seed', data: { inherited: true } }
+  const ids = (list) => list.map((m) => m.id).join(',')
+
+  // 报告人现场：刚建出来的分支，母会话的入队事件在切点内、消费事件不在
+  const stale = task('m-inherited-reflect', '[meow-memory-reflect]')
+  const fresh = mkFork({ inherited: [{ type: 'turn/end', data: { reason: { kind: 'completed' } } }, splice('next-turn', 0, [stale])], own: [endSeed] })
+  check('#154 新分支的队列里带着母会话的反思任务（复现前提）', ids(fresh.q['next-turn']) === 'm-inherited-reflect')
+  check('#154 就绪时移除继承来的反思任务', await purgeInheritedMemoryTasks(fresh.agent) === 1 && fresh.q['next-turn'].length === 0, `next-turn=${ids(fresh.q['next-turn'])}`)
+  check('#154 移除像宿主一样落一条 canceled splice（可持久化、重放后仍为空）', (() => {
+    const replay = projectInbox([{ type: 'turn/end' }, splice('next-turn', 0, [stale]), endSeed, ...fresh.agent.session.ownEvents()])
+    return replay['next-turn'].length === 0
+  })())
+
+  // 手动 dream 同理（memory_dream 在回合内入队，同样早于 turn/end）
+  const staleDream = task('m-inherited-dream', '[meow-memory-dream]')
+  const dreamFork = mkFork({ inherited: [splice('next-turn', 0, [staleDream])], own: [endSeed] })
+  check('#154 继承来的手动 dream 任务同样移除', await purgeInheritedMemoryTasks(dreamFork.agent) === 1 && dreamFork.q['next-turn'].length === 0)
+  // dream 轮中途分支：后续组是 steer 进 next-step 的
+  const groupFork = mkFork({ inherited: [splice('next-step', 0, [task('m-inherited-group', '[meow-memory-dream]')])], own: [endSeed] })
+  check('#154 继承来的 dream 后续组（next-step）同样移除', await purgeInheritedMemoryTasks(groupFork.agent) === 1 && groupFork.q['next-step'].length === 0)
+
+  // 用过的分支重新打开：它自己排队、还没跑的任务必须保留
+  const ownTask = task('m-own-reflect', '[meow-memory-reflect]')
+  const resumed = mkFork({
+    inherited: [splice('next-turn', 0, [stale])],
+    own: [endSeed, splice('next-turn', 0, [ownTask])],
+  })
+  check('#154 恢复分支：继承的移除、自己入队的保留', await purgeInheritedMemoryTasks(resumed.agent) === 1 && ids(resumed.q['next-turn']) === 'm-own-reflect', `next-turn=${ids(resumed.q['next-turn'])}`)
+  const onlyOwn = mkFork({ inherited: [{ type: 'turn/end' }], own: [endSeed, splice('next-turn', 0, [ownTask])] })
+  check('#154 队列里只有自己的任务 → 一条不动', await purgeInheritedMemoryTasks(onlyOwn.agent) === 0 && ids(onlyOwn.q['next-turn']) === 'm-own-reflect')
+
+  // 不归这里管的：用户排队的话、快照 / 通知、别的插件的消息、拿不出生产者身份的消息
+  // （哪怕正文带标记——这里是要删消息，判定的口径比「是不是整理轮」更严）
+  const foreign = [
+    { id: 'u-queued', source: { kind: 'user' }, content: [{ type: 'text', text: '[meow-memory-reflect] 用户引用标记' }] },
+    { id: 'm-snapshot', source: { ...MEOW, form: 'snapshot', sections: [] }, content: [{ type: 'text', text: '长期记忆…' }] },
+    { id: 'x-other', source: { kind: 'plugin:other' }, content: [{ type: 'text', text: '[meow-memory-reflect] 别的插件' }] },
+    { id: 'x-nosource', content: [{ type: 'text', text: '[meow-memory-dream] 没有 source' }] },
+  ]
+  const mixed = mkFork({ inherited: [splice('next-turn', 0, [stale]), splice('next-step', 0, foreign)], own: [endSeed] })
+  check('#154 只移除任务消息：用户的话 / 快照 / 别的插件的原样保留', await purgeInheritedMemoryTasks(mixed.agent) === 1
+    && mixed.q['next-turn'].length === 0 && ids(mixed.q['next-step']) === ids(foreign), `next-step=${ids(mixed.q['next-step'])}`)
+  // #146 同口径：带 form 的插件消息不算任务
+  const formed = task('m-formed', '[meow-memory-reflect]')
+  formed.source = { ...MEOW, form: 'notice', summary: '反思' }
+  const formedFork = mkFork({ inherited: [splice('next-turn', 0, [formed])], own: [endSeed] })
+  check('#154 带 form 的插件消息不算任务', await purgeInheritedMemoryTasks(formedFork.agent) === 0 && formedFork.q['next-turn'].length === 1)
+  // 退役形态的生产者身份（{ kind: 'plugin', plugin: 'meow-memory' }，见 source.ts）同样认
+  const retired = { id: 'm-retired', source: { kind: 'plugin', plugin: 'meow-memory' }, content: [{ type: 'text', text: '[meow-memory-reflect] 旧形态' }] }
+  const retiredFork = mkFork({ inherited: [splice('next-turn', 0, [retired])], own: [endSeed] })
+  check('#154 退役形态的插件 source 同样算本插件的任务', await purgeInheritedMemoryTasks(retiredFork.agent) === 1 && retiredFork.q['next-turn'].length === 0)
+
+  // 非分支会话：原样不动，也不读事件
+  const plain = mkFork({ inherited: [splice('next-turn', 0, [ownTask])], header: { isSeeded: false }, own: [endSeed] })
+  check('#154 非分支会话不动、不读事件', await purgeInheritedMemoryTasks(plain.agent) === 0 && plain.stats.reads === 0 && plain.q['next-turn'].length === 1)
+  const unmarked = mkFork({ inherited: [splice('next-turn', 0, [ownTask])], header: { isSeeded: undefined }, own: [endSeed] })
+  check('#154 宿主不给 isSeeded → 不动（更老的宿主保持现状）', await purgeInheritedMemoryTasks(unmarked.agent) === 0 && unmarked.q['next-turn'].length === 1)
+
+  // 队列里没有本插件的任务：不读事件（普通分支会话零开销）
+  const quiet = mkFork({ inherited: [{ type: 'turn/end' }, splice('next-step', 0, [foreign[0]])], own: [endSeed] })
+  check('#154 队列里没有记忆任务 → 不读事件', await purgeInheritedMemoryTasks(quiet.agent) === 0 && quiet.stats.reads === 0)
+
+  // subagent_fork 建的子代理会话同样是 seeded：同一条规则
+  const sub = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], header: { origin: 'subagent', parentSession: 'session-15400000-0000-0000-0000-000000000001' } })
+  check('#154 子代理 fork 会话同样清掉继承的任务', await purgeInheritedMemoryTasks(sub.agent) === 1 && sub.q['next-turn'].length === 0)
+
+  // 宿主读法差异：0.2.2 没有 readEvents → ownEvents() / snapshotEvents()，且同步完成（旧宿主不等 promise）
+  for (const read of ['ownEvents', 'snapshotEvents']) {
+    const f = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], read })
+    const out = purgeInheritedMemoryTasks(f.agent)
+    check(`#154 旧宿主 ${read}：同步返回、当场移除`, typeof out === 'number' && out === 1 && f.q['next-turn'].length === 0 && f.stats.reads === 1)
+  }
+  const noneReader = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], read: 'none' })
+  check('#154 三种读法都没有 → 分不清继承与自发，不动', await purgeInheritedMemoryTasks(noneReader.agent) === 0 && noneReader.q['next-turn'].length === 1)
+  const noRemover = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], noRemove: true })
+  check('#154 宿主没有 inbox.remove → 不动、不抛', await purgeInheritedMemoryTasks(noRemover.agent) === 0 && noRemover.q['next-turn'].length === 1)
+
+  // 绝不拖累创建：读事件抛错 / 取消信号已触发 / 载荷残缺
+  const failing = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], readFails: true })
+  let failed154 = false
+  try { await purgeInheritedMemoryTasks(failing.agent) } catch { failed154 = true }
+  check('#154 读事件失败：错误交给调用方（监听器兜住），不动队列', failed154 && failing.q['next-turn'].length === 1)
+  const aborted = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed] })
+  check('#154 创建已被取消 → 不写', await purgeInheritedMemoryTasks(aborted.agent, { aborted: true }) === 0 && aborted.q['next-turn'].length === 1 && aborted.stats.reads === 0)
+  const badInputs = [undefined, null, 42, {}, { session: { header: { isSeeded: true } } }, { session: { header: { isSeeded: true }, inheritedEventCount: 1 }, inbox: { nextTurn: 'nope', remove: () => true } }]
+  let badOk154 = true
+  for (const input of badInputs) {
+    try { if (await purgeInheritedMemoryTasks(input) !== 0) badOk154 = false } catch { badOk154 = false }
+  }
+  check('#154 残缺载荷一律 0 且不抛', badOk154)
+
+  // 挂载点：agent/created 的监听器绝不抛（这个事件一抛，宿主会判定 agent 创建失败）
+  {
+    const logs154 = []
+    const c154 = makeCtx()
+    c154.ctx.logger.info = (m) => logs154.push(String(m))
+    c154.ctx.logger.warn = (m) => logs154.push(String(m))
+    await applyGateOff(c154.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh' })
+    const onCreated = c154.handlers['agent/created']
+    check('#154 agent/created 已注册', typeof onCreated === 'function')
+    const a = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed] })
+    await onCreated({ agent: a.agent, source: 'startup' })
+    check('#154 监听器：新分支就绪即清掉继承的任务', a.q['next-turn'].length === 0)
+    check('#154 监听器：留一条日志', logs154.some((m) => m.includes('removed 1 inherited memory task') && m.includes('(#154)')), logs154.join(' | '))
+    const b = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], readFails: true })
+    let threw154 = false
+    try { await onCreated({ agent: b.agent, source: 'resume' }) } catch { threw154 = true }
+    check('#154 监听器：内部出错不抛、只 warn', threw154 === false && b.q['next-turn'].length === 1 && logs154.some((m) => m.includes('cleanup failed')), logs154.join(' | '))
+    let threwVoid154 = false
+    try { await onCreated(undefined); await onCreated({}) } catch { threwVoid154 = true }
+    check('#154 监听器：载荷残缺不抛', threwVoid154 === false)
+    const d = mkFork({ inherited: [splice('next-turn', 0, [stale])], own: [endSeed], read: 'ownEvents' })
+    const before154 = logs154.length
+    await onCreated({ agent: d.agent, source: 'startup' })
+    check('#154 监听器：旧宿主同步读法下同样清掉', d.q['next-turn'].length === 0 && logs154.length === before154 + 1)
+  }
+}
+
 // 信任门隔离收尾（#64）：env 装回、临时 home 清掉。
 if (savedTestEnvHome === undefined) delete process.env.MEOW_MEMORY_HOME
 else process.env.MEOW_MEMORY_HOME = savedTestEnvHome

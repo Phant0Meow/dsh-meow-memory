@@ -30,6 +30,7 @@ import { backupMemoryDb, closeAllDbs, DB_IDLE_TTL_MS, getDb, memoryDbPath, sweep
 import { parseModelSpec, REFLECT_DELEGATE_MARKER, REFLECT_DONE_DELEGATE_MARKER, DREAM_DELEGATE_MARKER, type AgentOptionsSpec } from './delegate.js'
 import { CONFIG_DEFAULTS } from './defaults.js'
 import { activeHomeDir, homeDirPresets, resolveHomeDir, switchHomeDir } from './home-dir.js'
+import { purgeInheritedMemoryTasks } from './inherited-tasks.js'
 import { ensureV0SessionsMigrated } from './migrate-v0.js'
 
 import {
@@ -2004,6 +2005,25 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     }
   })
 
+  // #154：分支会话一就绪，先把从母会话继承来、还没被消费的记忆任务（反思 / dream）
+  // 从收件箱移除——入队事件落在分支切点内、消费事件在切点外，子会话会把早已完成的任务
+  // 再跑一遍。宿主在 agent/created 的监听器全部结束前不放行排队中的输入，清理必然赶在
+  // 任务被认领之前（见 inherited-tasks.ts）。监听器绝不抛：这个事件一抛，宿主会判定
+  // 整个 agent 创建失败。
+  ctx.on('agent/created', async (payload: { agent?: unknown; signal?: AbortSignal }) => {
+    try {
+      const removed = await purgeInheritedMemoryTasks(payload?.agent, payload?.signal)
+      if (removed > 0) {
+        const sid154 = sessionIdOfAgent((payload?.agent ?? {}) as { session?: { header?: SessionHeaderLike } })
+        ctx.logger.info(`meow-memory: removed ${removed} inherited memory task(s) from forked session ${shortSessionId(sid154)} (#154)`)
+      }
+    } catch (e) {
+      try {
+        ctx.logger.warn(`meow-memory: inherited memory task cleanup failed（已忽略）: ${e instanceof Error ? e.message : String(e)}`)
+      } catch { /* 日志失败不阻塞 */ }
+    }
+  })
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- agent 形状来自宿主事件映射，透传不重塑
   const turnStoppingCore = (agent: any, turn?: number): void => {
     const t0 = Date.now()
@@ -2803,6 +2823,7 @@ export { tokenize, stemEn, search, findSimilar, topicDrift, recencyWeight, decay
 export { fillTemplate, keyedValue, resolveSlotText, setPromptLang, getPromptLang, DEFAULT_LANG, SLOTS } from './prompt-loader.js'
 export { DEFAULT_HOME_DIR, activeHomeDir, setActiveHomeDir, dshHomeDir, pluginRootDir, homeDirPresets, resolveHomeDir, switchHomeDir, type HomeDirSwitch } from './home-dir.js'
 export { setMemoryToolGate, registerMemoryTools } from './tools.js'
+export { purgeInheritedMemoryTasks } from './inherited-tasks.js'
 export { authGate, authGateLazy, connectionAuthOf } from './auth-gate.js'
 // 信任门（#64）：normalizeWorkspacePath 原定义在本文件（#28 口径），移入 trust.ts
 // 后在此 re-export 保持既有导出面不变；其余为信任注册表 API（测试直调）。
