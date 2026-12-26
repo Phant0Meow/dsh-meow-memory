@@ -171,6 +171,72 @@ try {
     assert.equal(query(plain.nav, 'div').style.display, 'flex')
   })
 
+  // v0.39.0：首轮也跑命中——同一轮里两条注入（首轮快照 + 关键词命中）。横条顺序 = 首轮在
+  // 上、命中在下，都落在用户消息上方。两代宿主结构各验一遍：旧宿主注入块自成一行（原行
+  // 隐藏、横条原位）；0.2.x 起注入块被排除出可见流（横条回退到该轮首行上方）。
+  const ctxNode2 = (key, text, kind) => ({ key, kind: 'context', location: { kind: 'turn', turn: { turn: 1 } },
+    data: { content: [{ type: 'text', text }], time: Date.now(), source: { kind: 'plugin:meow-memory', form: 'snapshot',
+      sections: [{ name: '__meta__', text: JSON.stringify({ kind, ids: [] }) }] } } })
+  const twoBars = (name, ownRows) => {
+    const p = pane(name, { empty: true })
+    const addRow = (node, text) => {
+      const el = document.createElement('div')
+      el.setAttribute('data-chat-flow-key', p.key(node))
+      el.setAttribute('data-chat-turn', '1')
+      el.textContent = text
+      p.flow.append(el)
+      p.rows[node] = el
+    }
+    p.nodes.set(p.key('first'), ctxNode2(p.key('first'), '===== 长期记忆 =====\n长期记忆正文', 'initial'))
+    p.nodes.set(p.key('hit'), ctxNode2(p.key('hit'), '可能相关的记忆，仅供参考：\n命中正文', 'hit'))
+    p.nodes.set(p.key('user'), { key: p.key('user'), kind: 'user', location: { kind: 'turn', turn: { turn: 1 } }, data: { source: { kind: 'user' } } })
+    if (ownRows) { addRow('first', '长期记忆正文'); addRow('hit', '命中正文') }
+    addRow('user', '第一句话')
+    // 空面板挂载后才补的节点 / 行不会唤醒 observer 路径（#144）——显式走一次渲染路径
+    p.view.sync()
+    return p
+  }
+  const anchorsOf = p => [...p.flow.querySelectorAll('[data-meow-injection-anchor]')]
+  const barsOf = p => anchorsOf(p).map(a => query(a, ':scope > button').textContent)
+  const injBodiesOf = p => anchorsOf(p).map(a => query(a, '[data-meow-injection-body]'))
+  const twoExact = twoBars('two-exact', true)
+  const twoFallback = twoBars('two-fallback', false)
+  await wait()
+  check('same-turn first + hit bars stack in injection order (legacy host: injection rows exist)', () => {
+    assert.deepEqual(barsOf(twoExact), ['▸ Memory injected (long-term)', '▸ Memory injected (keyword hits)'])
+    assert.deepEqual(anchorsOf(twoExact).map(a => a.getAttribute('data-meow-injection-anchor')), [twoExact.key('first'), twoExact.key('hit')])
+    const kids = [...twoExact.flow.children]
+    const at = el => kids.indexOf(el)
+    const [aFirst, aHit] = anchorsOf(twoExact)
+    assert.ok(at(aFirst) < at(twoExact.rows.first) && at(twoExact.rows.first) < at(aHit)
+      && at(aHit) < at(twoExact.rows.hit) && at(twoExact.rows.hit) < at(twoExact.rows.user))
+    assert.equal(hidden(twoExact.rows.first), true); assert.equal(hidden(twoExact.rows.hit), true)
+    assert.equal(hidden(twoExact.rows.user), false)
+  })
+  check('same-turn first + hit bars stack in injection order (0.2.x+: no injection rows)', () => {
+    assert.deepEqual(barsOf(twoFallback), ['▸ Memory injected (long-term)', '▸ Memory injected (keyword hits)'])
+    const [aFirst, aHit] = anchorsOf(twoFallback)
+    assert.equal(aFirst.nextElementSibling, aHit)
+    assert.equal(aHit.nextElementSibling, twoFallback.rows.user)
+    assert.equal(hidden(twoFallback.rows.user), false)
+  })
+  // 两块各自展开 / 收起，互不影响
+  query(anchorsOf(twoFallback)[1], ':scope > button').click()
+  check('each same-turn bar expands on its own', () => {
+    const [bFirst, bHit] = injBodiesOf(twoFallback)
+    assert.equal(bFirst.style.display, 'none')
+    assert.equal(bHit.style.display, 'block')
+    assert.match(bHit.textContent, /命中正文/)
+    assert.match(barsOf(twoFallback)[1], /^▾ /)
+    assert.match(barsOf(twoFallback)[0], /^▸ /)
+  })
+  query(anchorsOf(twoFallback)[1], ':scope > button').click()
+  check('collapsing the hit bar leaves the first bar untouched', () => {
+    const [bFirst, bHit] = injBodiesOf(twoFallback)
+    assert.equal(bFirst.style.display, 'none')
+    assert.equal(bHit.style.display, 'none')
+  })
+
   const x = pane('fork-a', { shared: true })
   const y = pane('fork-b', { shared: true })
   query(x.root, '[data-meow-memory-anchor] > button').click()

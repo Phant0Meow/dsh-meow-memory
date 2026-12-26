@@ -1527,7 +1527,7 @@ if (inj) {
 }
 const inj2 = buildInjection(db2, ws2, 'test-session-1', '3081 又怎么了？', { hitTopK: 3 }, '.dsh-meow')
 check('dedup same session', inj2 === null || !inj2.text.includes('3081 端口是喵版 dsh'))
-// 首轮不命中（只注入长期记忆）；命中链路从第二轮起（buildHitInjection）
+// 命中链路（buildHitInjection）与首轮快照是各自独立的块；v0.39.0 起首轮也跑（见 apply 级用例）
 setCurrentProject(ws2, 'test-session-2', 'dsh', '.dsh-meow')
 const inj3 = buildHitInjection(db2, ws2, 'test-session-2', '3081 又怎么了？', { hitTopK: 3 }, '.dsh-meow')
 check('new session gets hits', inj3 !== null && inj3.text.includes('3081 端口是喵版 dsh'))
@@ -2492,7 +2492,8 @@ check('snapshot has no legacy prompt separator', !decisionA.messages[0].content[
 }
 
 // 回归（真机 2026-08-16）：首条用户消息与插件通知同批到达（messages[0].source.kind='plugin'，
-// 如 user-approval 的 policy 变更通知）→ 快照必须仍注入到真实用户消息上，且命中链路不得在首轮触发。
+// 如 user-approval 的 policy 变更通知）→ 快照必须仍注入到真实用户消息上。这条消息没有命中，
+// 也不许多出一块命中（首轮命中的正例见下方 v0.39.0 块）。
 const notifAgent = { session: { header: { cwd: ws, id: 'apply-session-notif' }, events: [] }, steer: () => {} }
 const notifMsg = { content: [{ type: 'text', text: 'The approval policy changed from "ask" to "never" (changed by the user).' }], source: { kind: 'plugin', plugin: 'user-approval' } }
 const notifUserMsg = { content: [{ type: 'text', text: '首条带通知的消息' }], source: { kind: 'user' } }
@@ -2509,6 +2510,79 @@ check('snapshot is inserted before first user despite leading plugin notice',
   decisionNotif.messages[1].content[0].text.includes('===== 长期记忆 =====') &&
   !decisionNotif.messages[1].content[0].text.includes('可能相关的记忆，仅供参考：') &&
   decisionNotif.messages[2] === notifUserMsg && decisionNotif.messages[2].content[0].text === '首条带通知的消息')
+
+// ── v0.39.0：首轮也跑命中链路 ───────────────────────────────────────────────
+// 此前首轮豁免命中（命中从第二轮起）。现在首轮 = 先插长期记忆快照，再对同一条消息跑命中、
+// 命中块跟在快照之后；两块都锚在第一条真实用户消息之前。
+{
+  const HIT_HEADER = '可能相关的记忆，仅供参考：'
+  const kindOf = (m) => (m.source?.sections?.[0] ? JSON.parse(m.source.sections[0].text).kind : m.source?.memory?.kind)
+  const userMsgOf = (text) => ({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+  const wsFH = mkdtempSync(join(tmpdir(), 'mm-firsthit-'))
+  const dbFH = new MemoryDb(memoryDbPath(wsFH))
+  dbFH.insert({ level: 'soul', content: '首轮命中测试 soul 条目' })
+  const factFH = dbFH.insert({ level: 'fact', content: '首轮命中的事实条目', project: null, keywords: ['雪鸮', '白鲸'], importance: 1, created_at: Date.now() }).id
+  // 快照里已有的全局 rules：关键词同样命中，但快照先记账 → 命中块不重复注入
+  dbFH.insert({ level: 'rules', content: '首轮去重规则：雪鸮白鲸同笼', project: null, importance: 2, keywords: ['雪鸮', '白鲸'] })
+  const runFH = async (sid, messages) => preStep(
+    { agent: { session: { header: { cwd: wsFH, id: sid }, events: [] }, steer: () => {} }, messages, turn: 1, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages }),
+  )
+  const shapeFH = (d) => JSON.stringify(d.messages.map((m) => [m.source?.kind, kindOf(m)]))
+  const msgFH = userMsgOf('雪鸮和白鲸')
+  const dFH = await runFH('s-firsthit-1', [msgFH])
+  check('first turn: snapshot first, keyword hit second, user message last', dFH.kind === 'enter' && dFH.messages.length === 3 &&
+    kindOf(dFH.messages[0]) === 'initial' && kindOf(dFH.messages[1]) === 'hit' && dFH.messages[2] === msgFH, shapeFH(dFH))
+  check('first turn: snapshot block holds soul + global rule only', dFH.messages[0]?.content[0].text.includes('===== 长期记忆 =====') &&
+    dFH.messages[0].content[0].text.includes('首轮命中测试 soul 条目') && dFH.messages[0].content[0].text.includes('首轮去重规则') &&
+    !dFH.messages[0].content[0].text.includes(HIT_HEADER) && !dFH.messages[0].content[0].text.includes('首轮命中的事实条目'))
+  check('first turn: hit block holds the fact, not the rule already in the snapshot', dFH.messages[1]?.source?.form === 'snapshot' &&
+    dFH.messages[1].content[0].text.includes(HIT_HEADER) && dFH.messages[1].content[0].text.includes('首轮命中的事实条目') &&
+    !dFH.messages[1].content[0].text.includes('首轮去重规则') && !dFH.messages[1].content[0].text.includes('===== 长期记忆 ====='))
+  check('first turn: user message stays pristine', msgFH.content.length === 1 && msgFH.content[0].text === '雪鸮和白鲸')
+  check('first-turn hit counts as use (#91)', dbFH.findById(factFH).row.hit_count === 1, String(dbFH.findById(factFH).row.hit_count))
+  check('first-turn hit ids marked as seen', readSeen(wsFH, 's-firsthit-1', '.dsh-meow').has(factFH))
+  check('first-turn hit logged with its stage', readFileSync(join(wsFH, '.dsh-meow', 'dream-debug.log'), 'utf8').includes('hit=yes stage=first'))
+  // 同会话下一条消息：同样的词不再命中（已见去重），也不再重复快照
+  const msgFH2 = userMsgOf('雪鸮和白鲸')
+  const dFH2 = await runFH('s-firsthit-1', [msgFH2])
+  check('after first turn: same words do not hit again', dFH2.messages.length === 1 && dFH2.messages[0] === msgFH2, shapeFH(dFH2))
+  // 首条消息没有命中：只有快照，不多出命中块
+  const msgFH3 = userMsgOf('今天天气怎么样')
+  const dFH3 = await runFH('s-firsthit-3', [msgFH3])
+  check('first turn without a hit injects the snapshot only', dFH3.messages.length === 2 && kindOf(dFH3.messages[0]) === 'initial' &&
+    !dFH3.messages[0].content[0].text.includes(HIT_HEADER) && dFH3.messages[1] === msgFH3, shapeFH(dFH3))
+  // 首条消息与插件通知同批到达：快照、命中都锚在真实用户消息前，不插到通知前
+  const notifFH = { content: [{ type: 'text', text: 'The approval policy changed.' }], source: { kind: 'plugin', plugin: 'user-approval' } }
+  const msgFH4 = userMsgOf('雪鸮和白鲸')
+  const dFH4 = await runFH('s-firsthit-4', [notifFH, msgFH4])
+  check('first turn with leading plugin notice: notice, snapshot, hit, user', dFH4.messages.length === 4 &&
+    dFH4.messages[0] === notifFH && kindOf(dFH4.messages[1]) === 'initial' && kindOf(dFH4.messages[2]) === 'hit' && dFH4.messages[3] === msgFH4, shapeFH(dFH4))
+
+  // 库里只有 fact、没有 soul（快照为 null）：首建提示未发过 → 提示优先、这一轮不跑命中；
+  // 提示已记账 → 照常命中
+  const wsFN = mkdtempSync(join(tmpdir(), 'mm-firsthit-nosoul-'))
+  const dbFN = new MemoryDb(memoryDbPath(wsFN))
+  dbFN.insert({ level: 'fact', content: '无 soul 库里的事实条目', project: null, keywords: ['雪鸮', '白鲸'], created_at: Date.now() })
+  const runFN = async (sid) => {
+    const m = userMsgOf('雪鸮和白鲸')
+    const d = await preStep(
+      { agent: { session: { header: { cwd: wsFN, id: sid }, events: [] }, steer: () => {} }, messages: [m], turn: 1, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [m] }),
+    )
+    return { d, m }
+  }
+  const n1 = await runFN('s-firsthit-nosoul-1')
+  check('fresh soul-less db: first-create notice wins the first turn, no hit block', n1.d.messages.length === 2 &&
+    n1.d.messages[0].source.form === 'notice' && !JSON.stringify(n1.d.messages).includes(HIT_HEADER) && n1.d.messages[1] === n1.m, shapeFH(n1.d))
+  check('fresh soul-less db: first-create notice recorded', readSeen(wsFN, 's-firsthit-nosoul-1', '.dsh-meow').has('__firstCreateNotice__'))
+  markAccessed(wsFN, 's-firsthit-nosoul-2', ['__firstCreateNotice__'], '.dsh-meow')
+  const n2 = await runFN('s-firsthit-nosoul-2')
+  check('fresh soul-less db: notice already sent → first turn hits without a snapshot', n2.d.messages.length === 2 &&
+    kindOf(n2.d.messages[0]) === 'hit' && n2.d.messages[0].content[0].text.includes('无 soul 库里的事实条目') && n2.d.messages[1] === n2.m, shapeFH(n2.d))
+  dbFH.close()
+  dbFN.close()
+}
 
 // 恢复会话（进程重启后，日志已有历史用户消息）：快照不重复注入，命中链路照跑（第 N 条消息）
 const resumeAgent = { session: { header: { cwd: ws, id: 'apply-session-resume' }, events: [events.userMsg('之前')] }, steer: () => {} }
@@ -2578,7 +2652,8 @@ const decisionA5 = await preStep(
 )
 check('tool step skips hit chain', decisionA5.messages.length === 1 && decisionA5.messages[0].content.length === 1)
 
-// 压缩重注入（v0.21.0）：pending 会话的用户消息轮 → 注入快照+项目全景；不跑命中链路；pending 清除
+// 压缩重注入（v0.21.0）：pending 会话的用户消息轮 → 注入快照+项目全景；pending 清除
+//（本库没有 fact/lesson 可命中，所以只有重注入块；重注入轮的命中正例见下方 v0.39.0 块）
 const reinjAgent = { session: { header: { cwd: wsReinj, id: 's-reinj' }, events: [events.userMsg('更早')] }, steer: () => {} }
 const reinjMsg = { content: [{ type: 'text', text: '压缩后的第一条消息' }], source: { kind: 'user' } }
 const dReinj = await preStep(
@@ -2595,7 +2670,7 @@ check('post-compaction reinjection injects snapshot + projects', dReinj.kind ===
   !dReinj.messages[0].content[0].text.includes('本轮用户prompt：') &&
   dReinj.messages[1] === reinjMsg && dReinj.messages[1].content[0].text === '压缩后的第一条消息')
 check('reinjection preserves user text', dReinj.messages[1].content[0].text === '压缩后的第一条消息')
-check('reinjection does not run hit chain', !dReinj.messages[0].content[0].text.includes('可能相关的记忆，仅供参考：'))
+check('reinjection adds no hit block when nothing is hittable', !dReinj.messages[0].content[0].text.includes('可能相关的记忆，仅供参考：'))
 check('reinjection clears pending', isReinjectPending(wsReinj, 's-reinj', '.dsh-meow') === false)
 check('reinjection re-marks snapshot ids as injected', readSeen(wsReinj, 's-reinj', '.dsh-meow').size >= 2)
 // 下一轮恢复正常：无重复重注入，命中链路照跑（库内无 fact/lesson → 无命中、无注入）
@@ -2635,6 +2710,59 @@ check('reinjection includes written section (apply)', dReinj5.kind === 'enter' &
   dReinj5.messages[0].content[0].text.includes('压缩前本会话写入的记忆'))
 check('written ids re-marked as injected (apply)', readSeen(wsReinj, 's-reinj5', '.dsh-meow').has(rReinj5.id))
 dbReinj.close()
+
+// ── v0.39.0：压缩重注入轮同样跑命中链路——重注入块在前、命中块在后 ─────────────
+{
+  const HIT_HEADER = '可能相关的记忆，仅供参考：'
+  const kindOf = (m) => (m.source?.sections?.[0] ? JSON.parse(m.source.sections[0].text).kind : m.source?.memory?.kind)
+  const wsRH = mkdtempSync(join(tmpdir(), 'mm-reinj-hit-'))
+  const dbRH = new MemoryDb(memoryDbPath(wsRH))
+  dbRH.insert({ level: 'soul', content: '重注入命中测试 soul 条目' })
+  const factRH = dbRH.insert({ level: 'fact', content: '重注入轮命中的事实条目', project: null, keywords: ['雪鸮', '白鲸'], created_at: Date.now() }).id
+  // 压缩前这条已经命中注入过；压缩信号释放 seen → 重注入轮可以再进上下文
+  markInjected(wsRH, 's-reinj-hit', [factRH], '.dsh-meow')
+  await handlers['session/event']({ id: 's-reinj-hit', header: { cwd: wsRH } }, { type: 'compaction/summary', time: Date.now() })
+  await handlers['session/event']({ id: 's-reinj-hit', header: { cwd: wsRH } }, { type: 'compaction/end', time: Date.now(), data: { compactionId: 'c-hit', turn: null } })
+  const agentRH = { session: { header: { cwd: wsRH, id: 's-reinj-hit' }, events: [events.userMsg('更早')] }, steer: () => {} }
+  const msgRH = { content: [{ type: 'text', text: '雪鸮和白鲸' }], source: { kind: 'user' } }
+  const dRH = await preStep(
+    { agent: agentRH, messages: [msgRH], turn: 9, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [msgRH] }),
+  )
+  const shapeRH = JSON.stringify(dRH.messages.map((m) => [m.source?.kind, kindOf(m)]))
+  check('post-compaction turn: reinjection block first, keyword hit second, user message last', dRH.kind === 'enter' &&
+    dRH.messages.length === 3 && kindOf(dRH.messages[0]) === 'reinjection' && kindOf(dRH.messages[1]) === 'hit' && dRH.messages[2] === msgRH, shapeRH)
+  check('post-compaction turn: reinjection block unchanged by the hit chain', dRH.messages[0]?.content[0].text.includes('===== 长期记忆 =====') &&
+    dRH.messages[0].content[0].text.includes('重注入命中测试 soul 条目') && !dRH.messages[0].content[0].text.includes(HIT_HEADER))
+  check('post-compaction turn: hit block re-delivers the entry seen before compaction', dRH.messages[1]?.content[0].text.includes(HIT_HEADER) &&
+    dRH.messages[1].content[0].text.includes('重注入轮命中的事实条目') && !dRH.messages[1].content[0].text.includes('===== 长期记忆 ====='))
+  check('post-compaction hit logged with its stage', readFileSync(join(wsRH, '.dsh-meow', 'dream-debug.log'), 'utf8').includes('hit=yes stage=reinject'))
+  check('post-compaction turn: pending cleared', isReinjectPending(wsRH, 's-reinj-hit', '.dsh-meow') === false)
+  check('post-compaction turn: hit id back in seen', readSeen(wsRH, 's-reinj-hit', '.dsh-meow').has(factRH))
+  // 下一轮恢复正常：不重复重注入，同样的词不再命中
+  const msgRH2 = { content: [{ type: 'text', text: '雪鸮和白鲸' }], source: { kind: 'user' } }
+  const dRH2 = await preStep(
+    { agent: agentRH, messages: [msgRH2], turn: 10, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [msgRH2] }),
+  )
+  check('turn after post-compaction hit is back to normal', dRH2.messages.length === 1 && dRH2.messages[0] === msgRH2, JSON.stringify(dRH2.messages.map((m) => [m.source?.kind, kindOf(m)])))
+  // 没有可重注入的内容（库无快照正文、无项目、无写入）：重注入块为 null，命中块照插
+  const wsRH2 = mkdtempSync(join(tmpdir(), 'mm-reinj-hit-only-'))
+  const dbRH2 = new MemoryDb(memoryDbPath(wsRH2))
+  dbRH2.insert({ level: 'fact', content: '只有事实的库里的条目', project: null, keywords: ['雪鸮', '白鲸'], created_at: Date.now() })
+  await handlers['session/event']({ id: 's-reinj-hit-only', header: { cwd: wsRH2 } }, { type: 'compaction/end', time: Date.now(), data: { compactionId: 'c-only', turn: null } })
+  const msgRH3 = { content: [{ type: 'text', text: '雪鸮和白鲸' }], source: { kind: 'user' } }
+  const dRH3 = await preStep(
+    { agent: { session: { header: { cwd: wsRH2, id: 's-reinj-hit-only' }, events: [events.userMsg('更早')] }, steer: () => {} }, messages: [msgRH3], turn: 9, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [msgRH3] }),
+  )
+  check('post-compaction turn with nothing to re-inject still runs the hit chain', dRH3.messages.length === 2 &&
+    kindOf(dRH3.messages[0]) === 'hit' && dRH3.messages[0].content[0].text.includes('只有事实的库里的条目') && dRH3.messages[1] === msgRH3,
+    JSON.stringify(dRH3.messages.map((m) => [m.source?.kind, kindOf(m)])))
+  check('post-compaction hit-only: pending cleared too', isReinjectPending(wsRH2, 's-reinj-hit-only', '.dsh-meow') === false)
+  dbRH.close()
+  dbRH2.close()
+}
 
 // 首次设置引导（v0.19.0）：promptLang 未配置 → 插件生效后第一条真实用户消息注入
 // 设置任务；seen（accessed '__welcomeGuide__'）记账 → 同会话不重复；显式配置 → 永久短路。

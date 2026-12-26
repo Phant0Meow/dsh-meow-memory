@@ -10,8 +10,8 @@ Versão e compatibilidade com o dsh: veja [CHANGELOG.md](CHANGELOG.md)
 ## ✨ Recursos
 
 - **Memória em sete níveis**: `soul` (a própria IA) / `user` (fatos e preferências do usuário) / `project` (informação de projeto, com `subcategory`) / `fact` (fato atômico) / `lesson` (o que se aprendeu e correções) / `topic` (assunto em andamento com frase-objetivo) / `rules` (princípios de design e diretrizes de comportamento). Uma tabela SQLite por nível, UUID com prefixo de tempo, a ordem dos ids é a ordem de criação.
-- **Injeção da primeira rodada (bloco de memória de longo prazo)**: antes da primeira mensagem do usuário, injeta soul / user / princípios de design / guia de memória. A memória entra como uma mensagem plugin snapshot independente antes da mensagem real do usuário e **nunca reescreve o prompt dele**; **a primeira rodada não roda acertos por palavra-chave** (eles começam na segunda).
-- **Acerto por palavra-chave a cada mensagem**: a partir da segunda mensagem do usuário, cada mensagem real busca fact/lesson/rules/topic (global + ancorado no projeto atual) e injeta os top-2 acertos. O acerto usa as **palavras-chave da entrada**, não o texto inteiro.
+- **Injeção da primeira rodada (bloco de memória de longo prazo)**: antes da primeira mensagem do usuário, injeta soul / user / princípios de design / guia de memória. A memória entra como uma mensagem plugin snapshot independente antes da mensagem real do usuário e **nunca reescreve o prompt dele**. A primeira rodada também roda os acertos por palavra-chave, com o bloco de acertos logo depois do bloco de memória de longo prazo — dois blocos independentes, injetados nessa ordem.
+- **Acerto por palavra-chave a cada mensagem**: cada mensagem real do usuário (incluindo a primeira rodada e a rodada de reinjeção pós-compactação) busca fact/lesson/rules/topic (global + ancorado no projeto atual) e injeta os top-2 acertos. O acerto usa as **palavras-chave da entrada**, não o texto inteiro.
 - **Ancoragem no projeto atual**: passar o parâmetro `project` ancora o projeto atual daquela sessão; sem ancoragem os acertos buscam só o global (conversa fiada do usuário não atrapalha).
 - **Projetado para cache**: a section estática `meow-memory:guide` é registrada uma vez no system prompt — texto constante, então não quebra o cache KV do provider.
 - **Reinjeção após compactação**: depois que a sessão é compactada, a rodada seguinte reinjeta automaticamente o snapshot de longo prazo + o panorama dos projetos consultados nesta sessão com `memory_project` + o texto das memórias que esta sessão escreveu/atualizou — a IA não perde a lembrança de repente.
@@ -95,14 +95,16 @@ O texto da interface do plugin segue o "Configurações → Geral → Idioma" do
 ## 🧠 Como funciona
 
 ```
-Primeira mensagem ............ injeta o bloco de memória de longo prazo
-(prefixo = snapshot       .... Sobre você (soul) / Sobre o usuário (user) /
- plugin, prompt do              Princípios de design (rules) / Guia de memória
- usuário intocado)              (a 1ª rodada NÃO faz acertos por palavra-chave)
+Primeira mensagem ............ injeta o bloco de memória de longo prazo e, em
+(prefixo = snapshot       .... seguida, o bloco de acertos por palavra-chave
+ plugin, prompt do              (memória de longo prazo: Sobre você (soul) / Sobre
+ usuário intocado)              o usuário (user) / Princípios de design (rules) /
+                                Guia de memória; acertos: "Memórias possivelmente
+                                relevantes, apenas para referência:" + top-2,
+                                global + ancorado no projeto atual)
 
-Da 2ª mensagem em diante ..... "Memórias possivelmente relevantes, apenas para
-                                referência:" + top-2 acertos por palavra-chave
-                                (global + ancorado no projeto atual)
+Da 2ª mensagem em diante ..... só o bloco de acertos por palavra-chave (mesmo
+                                formato, top-2)
                                 ids já vistos registrados por sessão
                                 (sessions/<id>.json); sinal de compactação
                                 libera os vistos

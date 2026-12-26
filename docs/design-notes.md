@@ -17,11 +17,14 @@ The memory itself is inserted as an **independent plugin snapshot message** ahea
 
 ---
 
-## 2. Why the first turn runs no keyword hits
+## 2. First turn: long-term snapshot first, then keyword hits
 
-The first turn only injects the long-term memory snapshot; **hits start from the second message**. The reason: the first user message may arrive batched with a plugin notice (such as an approval-policy change notification), and if hits ran on the first turn they would be attached to the notice's turn rather than the real user message's turn.
+On the first user message the plugin does two things, each as its own block in a fixed order: **the long-term memory snapshot first** (soul / user / design principles / guide), **then the keyword hits** (the same hit chain every later message goes through). Both are independent plugin snapshot messages inserted directly before the first real user message; in the UI they are two stacked "Memory injected" bars — long-term on top, keyword hits below. The post-compaction re-injection turn works the same way: re-injection block first, hit block after it.
 
-So the design is: **the snapshot lands directly before the real user message, and hits never fire early**.
+- Up to v0.38.0 the first turn was exempt from hits (they started from the second message); v0.39.0 removes that exemption at the user's request — the first-turn injection stays, and the first message gets a hit pass as well.
+- The order matters: the snapshot is recorded first (injected ids join the session's seen set), so the hit query excludes global design principles that are already in the snapshot — no entry is injected twice.
+- The first-turn check must not look at `decision.messages[0]` (field pitfall, 2026-08-16): the first user message may arrive batched with a plugin notice (such as an approval-policy change notification), so `messages[0]` is not necessarily the user's. The correct check is that the session log holds no real `user/message` yet; both blocks anchor on the **first real user message** (`source.kind === 'user'`) and never land in front of the notice.
+- Two exceptions keep the old rules: the turn that delivers the first-create notice (fresh library, nothing to snapshot) carries no hit block, and the first-run language guide (`promptLang` unset) never appears on the first turn.
 
 ---
 

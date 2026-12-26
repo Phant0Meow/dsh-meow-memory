@@ -45,11 +45,11 @@ dsh plugin --profile web remove meow-memory
 
 ## Retrieval and hits
 
-### Why was there no keyword hit on the first message?
+### Does the first message get keyword hits too?
 
-**No keyword hits run on the first turn** (they start from the second message). The first turn injects the long-term memory snapshot instead — a deliberate design, see [Design notes](design-notes.md).
+**Yes.** Since v0.39.0 the first turn is no longer exempt: the long-term memory snapshot is injected first, then the same message gets a keyword-hit pass, with the hit block placed after the snapshot (two stacked "Memory injected" bars in the UI). Up to v0.38.0 the first turn carried only the snapshot and hits started from the second message. Design details in [Design notes](design-notes.md).
 
-Even when the first user message arrives batched with a plugin notice (e.g. an approval-policy change notification), the snapshot still lands directly before the real user message and hits never fire early.
+Even when the first user message arrives batched with a plugin notice (e.g. an approval-policy change notification), both blocks still land only before the real user message, never in front of the notice. When the first message's keywords match nothing, there is naturally only the snapshot block.
 
 ### Poor hit rate / memories not being found
 

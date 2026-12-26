@@ -10,8 +10,8 @@ Version and dsh compatibility: see [CHANGELOG.md](CHANGELOG.md)
 ## ✨ Features
 
 - **Seven memory layers**: `soul` (the AI itself) / `user` (user basics & preferences) / `project` (per-project info with `subcategory`) / `fact` (atomic facts) / `lesson` (mistakes & corrections) / `topic` (ongoing discussion arcs with a goal sentence) / `rules` (design principles & behavioral rules). One SQLite table per layer, UUIDs are time-prefixed so id order == creation order.
-- **First-turn injection (long-term memory block)**: before the first user message, soul / user / design principles / memory guide are injected. The memory is inserted as an independent plugin snapshot directly before the real user message; **the user's prompt is never rewritten**, and **no keyword hits run on the first turn** (hits start from the second message).
-- **Per-message keyword hits**: from the second user message on, every real user message is matched against fact/lesson/rules/topic (scope = global + current-project anchor) and the top-2 hits are injected. Matching is based on **entry keywords**, not full text.
+- **First-turn injection (long-term memory block)**: before the first user message, soul / user / design principles / memory guide are injected. The memory is inserted as an independent plugin snapshot directly before the real user message; **the user's prompt is never rewritten**. The first turn runs the keyword hits too, with the hit block placed right after the long-term block — two independent blocks, injected in that order.
+- **Per-message keyword hits**: every real user message (the first turn and the post-compaction re-injection turn included) is matched against fact/lesson/rules/topic (scope = global + current-project anchor) and the top-2 hits are injected. Matching is based on **entry keywords**, not full text.
 - **Current-project anchor**: any `memory_remember/search/update/project` call with a `project` parameter anchors the session's current project; unanchored sessions only hit global entries (casual chat stays unaffected).
 - **Cache-friendly by design**: the static `meow-memory:guide` section is registered in the system prompt once — constant text, so it cannot break the provider's KV cache.
 - **Post-compaction re-injection**: after a session is compacted, the next turn automatically re-injects the long-term snapshot plus the project overviews this session fetched via `memory_project`, plus the entries this session wrote or updated — so the AI never suddenly goes amnesiac after compaction.
@@ -113,18 +113,23 @@ The plugin's UI copy follows DSH's Settings → General → Language (built in: 
 ## 🧠 How it works
 
 ```
-First user message (turn 1)      Every message from turn 2            idle ≥3h, not peak
-┌────────────────────┐          ┌────────────────────┐        ┌──────────────────────┐
-│ ===== 长期记忆 ===== │          │ 可能相关的记忆，仅供  │        │ per-window dream:     │
-│ 【关于你】(soul)     │          │ 参考：keyword hits    │        │ three rounds (atomic/ │
-│ 【关于user】         │          │ top-2 (global +     │        │ topic, summary), 7+   │
-│ 【设计原则】(rules)   │          │ current-project     │        │ extracted, re-checked │
-│ 【记忆导引】          │          │ anchor)            │        │ get last_verified_at  │
-└────────────────────┘          └────────────────────┘        └──────────────────────┘
-independent snapshot message    seen ids recorded
-↓ pristine user prompt          per session (sessions/<id>.json)
-  injected once per             compaction signal → seen released
-  session, no hits on turn 1
+First user message (turn 1)      Every later message                  idle ≥3h, not peak
+┌──────────────────────┐        ┌──────────────────────┐        ┌────────────────────────┐
+│ ===== 长期记忆 ===== │        │ 可能相关的记忆，仅供 │        │ per-window dream:     │
+│ 【关于你】(soul)     │        │ 参考：keyword hits   │        │ three rounds (atomic/ │
+│ 【关于user】         │        │ top-2 (global +     │        │ topic, summary), 7+   │
+│ 【设计原则】(rules)   │        │ current-project     │        │ extracted, re-checked │
+│ 【记忆导引】          │        │ anchor)             │        │ get last_verified_at  │
+└──────────────────────┘        └──────────────────────┘        └────────────────────────┘
+┌──────────────────────┐        seen ids recorded
+│ 可能相关的记忆，仅供 │        per session (sessions/<id>.json)
+│ 参考：keyword hits   │        compaction signal → seen released
+└──────────────────────┘
+↓ pristine user prompt
+each block is its own
+plugin snapshot; the
+long-term block comes
+once per session
 ```
 
 ### Tools

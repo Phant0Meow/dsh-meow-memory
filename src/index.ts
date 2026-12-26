@@ -1713,13 +1713,14 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     persistWindowIndex() // 窗口索引落盘（热重载/重启后恢复）
   })
 
-  // 1) 注入：首轮快照（soul/user/设计原则/导引，仅一次）+ 命中链路（第二条起每条真实用户消息都跑）。
+  // 1) 注入：首轮快照（soul/user/设计原则/导引，仅一次）+ 命中链路（每条真实用户消息都跑）。
   // 首轮判定（真机踩坑 2026-08-16）：不能看 decision.messages[0]——首条用户消息可能与
   // 插件通知消息同批到达（如 user-approval 的 policy 变更通知，source.kind='plugin'），
   // messages[0] 未必是用户消息。正确判定 = 本会话日志里还没有任何 user/message
   // （harness 在 pre-step 之后才 append 当前消息，首条消息时日志必为空）+ 消息列表里
   // 存在真实用户消息（source.kind === 'user'）。
-  // 首条消息：只注入长期记忆快照，绝不跑命中链路（用户拍板：命中从第二轮起）。
+  // 首条消息：先插长期记忆快照，再对同一条消息跑命中链路、命中块跟在快照之后（v0.39.0
+  // 起首轮不再豁免命中）。两块都锚在第一条真实用户消息之前——插件通知消息不算数。
   // 进程重启后恢复的会话：日志已有 user/message → 视为首轮已注入，只走命中链路。
   const firstUserHandled = new Set<string>()
   // 热路径 fail-open（2026-09-10）：pre-step 是 async 监听器，插件逻辑抛错会沿
@@ -1803,6 +1804,28 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     }
   })
 
+  /** 用户消息的纯文本（只取 text 块）：首轮与命中链路的检索词都从这里来。 */
+  const userTextOf = (msg: { content?: readonly { type?: string; text?: string }[] }): string => (msg.content ?? [])
+    .filter((b) => b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text ?? '')
+    .join(' ')
+
+  /** 关键词命中链路（首轮 / 压缩重注入轮 / 每条消息三条链路共用，v0.39.0 抽出）：对一条
+   *  真实用户消息的文本跑命中检索，返回命中注入块；无命中返回 null。
+   *  stage 只写进 dream-debug.log 行尾（区分是哪条链路触发的），省略 = 每条消息链路。 */
+  const runHitChain = (ws: string, sid: string, text: string, stage?: string): { text: string; injectedIds: string[] } | null => {
+    const db = getDb(ws, resolved.projectDir)
+    const hit = buildHitInjection(db, ws, sid, text, {
+      hitTopK: resolved.hitTopK,
+      hitStopwords: resolved.hitStopwords,
+      titleMax: resolved.titleMax,
+    }, resolved.projectDir)
+    try {
+      appendFileSync(join(ws, resolved.projectDir, 'dream-debug.log'), `[${new Date().toISOString()}] hit-chain pid=${process.pid} sid=${shortSessionId(sid)} textLen=${text.length} hit=${hit === null ? 'null' : 'yes'}${stage === undefined ? '' : ` stage=${stage}`}\n`)
+    } catch { /* 日志失败不阻塞 */ }
+    return hit
+  }
+
   // decision 形状来自宿主事件映射，这里透传不重塑（内部只做 kind/messages 只读访问）。
   const preStepInject = async ({ agent, signal }: { agent: any; signal: { aborted: boolean } }, decision: any): Promise<unknown> => {
     const t0 = Date.now()
@@ -1853,8 +1876,10 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
 
     // 压缩重注入（v0.21.0）：compaction/end 成功后置位的待办——下一个含真实用户
     // 消息的请求在消息前注入「长期记忆快照 + 本会话此前查阅过的项目全景」，然后清待办。
-    // 本轮不跑命中链路（等同新首轮：快照先行，命中从下一轮起）。待办置位但无可注入
-    // 内容（库空且项目全空）也一并清除，避免每个用户消息轮空转重查。
+    // v0.39.0 起本轮与首轮同款：重注入块之后接着对这条消息跑命中链路，命中块跟在后
+    // 面。重注入块先记账（块内已有的条目命中不重复）；压缩释放过 seen，此前命中过的
+    // 条目可以再进上下文。待办置位但无可注入内容（库空且项目全空）也一并清除，避免
+    // 每个用户消息轮空转重查。
     if (ws && isReinjectPending(ws, sid, resolved.projectDir)) {
       const lastUser = userMsgs[userMsgs.length - 1]
       const db = getDb(ws, resolved.projectDir)
@@ -1864,10 +1889,15 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
         profileMax: resolved.profileMax,
       }, resolved.projectDir)
       clearReinjectPending(ws, sid, resolved.projectDir)
-      if (reinj !== null) {
+      const hit = runHitChain(ws, sid, userTextOf(lastUser), 'reinject')
+      if (reinj !== null || hit !== null) {
+        const inserts: ReturnType<typeof createUserMessage>[] = []
+        if (reinj !== null) inserts.push(createMemorySnapshotMessage(reinj.text, { kind: 'reinjection', ids: reinj.injectedIds }))
+        if (hit !== null) inserts.push(createMemorySnapshotMessage(hit.text, { kind: 'hit', ids: hit.injectedIds }))
         const rewritten = [...decision.messages]
-        rewritten.splice(rewritten.indexOf(lastUser), 0, createMemorySnapshotMessage(reinj.text, { kind: 'reinjection', ids: reinj.injectedIds }))
-        ctx.logger.info(`meow-memory: post-compaction memory re-injected (${reinj.text.length} chars)`)
+        rewritten.splice(rewritten.indexOf(lastUser), 0, ...inserts)
+        if (reinj !== null) ctx.logger.info(`meow-memory: post-compaction memory re-injected (${reinj.text.length} chars)`)
+        if (hit !== null) ctx.logger.info(`meow-memory: post-compaction keyword hit injected (${hit.injectedIds.length} entries)`)
         return { ...decision, messages: rewritten }
       }
       return decision
@@ -1887,7 +1917,10 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
         } catch { /* 日志失败不阻塞 */ }
       }
       if (priorUser === 0) {
-        // 会话首条消息：只注入长期记忆快照，不跑命中链路。
+        // 会话首条消息：先注入长期记忆快照，再对同一条消息跑命中链路（v0.39.0 起首轮不再
+        // 豁免命中）。顺序固定 = 快照在前、命中在后，都插在第一条真实用户消息之前（插件
+        // 通知消息不算数）；快照先记账，命中检索据此排除快照里已有的全局 rules，同一条
+        // 不会注入两遍。
         if (ws) {
           const firstUser = userMsgs[0]
           const db = getDb(ws, resolved.projectDir)
@@ -1895,38 +1928,46 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
             const n = migrateLegacy(db, ws, resolved.projectDir)
             if (n !== null) ctx.logger.info(`meow-memory: migrated legacy PROJECT.md → SQLite (${n} entries)`)
           }
-          const firstText = firstUser.content
-            .filter((b: { type?: string; text?: string }) => b.type === 'text' && typeof b.text === 'string')
-            .map((b: { text?: string }) => b.text ?? '')
-            .join(' ')
+          const firstText = userTextOf(firstUser)
           const injected = buildInjection(db, ws, sid, firstText, {
             hitTopK: resolved.hitTopK,
             titleMax: resolved.titleMax,
             profileMax: resolved.profileMax,
           }, resolved.projectDir)
-          if (injected) {
+          // 首建提示（issue #37 增量①）：记忆库还是空的（≈刚创建，没有快照可注入）时，随首轮
+          // 注入一条独立通知——库在工作区隐藏目录、误删不 recover，memory_home 可迁出、backup
+          // 可兜底。记账 = accessed 痕迹（per-session 至多一次；库有 soul 后 isFresh=false
+          // 永久短路）。fail-open：任何失败只跳过提示。
+          // 发提示的那一轮不跑命中链路——与下方首次引导同款：一次性提示优先，命中让路
+          //（之后的每条消息照常命中）。
+          let notice: string | null = null
+          if (injected === null) {
+            try {
+              if (db.isFresh() && !readSeen(ws, sid, resolved.projectDir).has(FIRST_CREATE_NOTICE_SEEN_ID)) {
+                markAccessed(ws, sid, [FIRST_CREATE_NOTICE_SEEN_ID], resolved.projectDir)
+                notice = resolveSlotText('first-create-notice', { dbPath: join(ws, resolved.projectDir, 'memory.db'), homePath: homedir() })
+              }
+            } catch {
+              notice = null /* 提示失败不阻塞注入链 */
+            }
+          }
+          const hit = notice === null ? runHitChain(ws, sid, firstText, 'first') : null
+          if (injected !== null || notice !== null || hit !== null) {
+            const inserts: ReturnType<typeof createUserMessage>[] = []
+            if (injected !== null) inserts.push(createMemorySnapshotMessage(injected.text, { kind: 'initial', ids: injected.injectedIds }))
+            if (notice !== null) inserts.push(createMemoryNoticeMessage(notice))
+            if (hit !== null) inserts.push(createMemorySnapshotMessage(hit.text, { kind: 'hit', ids: hit.injectedIds }))
             const rewritten = [...decision.messages]
-            rewritten.splice(rewritten.indexOf(firstUser), 0, createMemorySnapshotMessage(injected.text, { kind: 'initial', ids: injected.injectedIds }))
-            ctx.logger.info(`meow-memory: inserted memory snapshot (${injected.text.length} chars) before first user message`)
+            rewritten.splice(rewritten.indexOf(firstUser), 0, ...inserts)
+            if (injected !== null) ctx.logger.info(`meow-memory: inserted memory snapshot (${injected.text.length} chars) before first user message`)
+            if (notice !== null) ctx.logger.info('meow-memory: first-create notice injected (fresh memory.db)')
+            if (hit !== null) ctx.logger.info(`meow-memory: first-turn keyword hit injected (${hit.injectedIds.length} entries) before first user message`)
             return { ...decision, messages: rewritten }
           }
         }
-        // 首建提示（issue #37 增量①）：记忆库还是空的（≈刚创建）时，随首轮注入一条
-        // 独立通知——库在工作区隐藏目录、误删不 recover，memory_home 可迁出、backup
-        // 可兜底。记账 = accessed 痕迹（per-session 至多一次；库有记忆后 isFresh=false
-        // 永久短路）。fail-open：任何失败只跳过提示。
-        try {
-          if (getDb(ws, resolved.projectDir).isFresh() && !readSeen(ws, sid, resolved.projectDir).has(FIRST_CREATE_NOTICE_SEEN_ID)) {
-            const firstUser2 = userMsgs[0]
-            markAccessed(ws, sid, [FIRST_CREATE_NOTICE_SEEN_ID], resolved.projectDir)
-            const notice = resolveSlotText('first-create-notice', { dbPath: join(ws, resolved.projectDir, 'memory.db'), homePath: homedir() })
-            const rewritten = [...decision.messages]
-            rewritten.splice(rewritten.indexOf(firstUser2), 0, createMemoryNoticeMessage(notice))
-            ctx.logger.info('meow-memory: first-create notice injected (fresh memory.db)')
-            return { ...decision, messages: rewritten }
-          }
-        } catch { /* 提示失败不阻塞注入链 */ }
-        return decision // 首条消息：不跑命中链路（首轮只注入长期记忆）
+        // 首条消息到此为止：不进下方的首次引导（首轮用户往往还没好好说话，判断语言不可靠）
+        // 与逐消息命中链路（上面已经跑过）。
+        return decision
       }
       // 恢复的会话（日志已有历史消息）：首轮快照由上个进程注入过，只走命中链路。
     }
@@ -1953,25 +1994,13 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       }
     }
 
-    // 命中链路（从第二条用户消息起）：每条含真实用户消息的请求都跑关键词检索命中
-    // （top-K）。工具轮/子步骤的请求消息不含真实用户消息 → 不触发；
-    // 命中 id 记入已见，不再重复。
+    // 命中链路（每条消息）：每条含真实用户消息的请求都跑关键词检索命中（top-K）——首轮
+    // 与压缩重注入轮在上方各自的分支里已经跑过并 return，这里是其余的每一轮。
+    // 工具轮/子步骤的请求消息不含真实用户消息 → 不触发；命中 id 记入已见，不再重复。
     if (ws) {
       const lastUser = [...decision.messages].reverse().find((m: { source?: { kind?: string } }) => m.source?.kind === 'user')
       if (lastUser !== undefined) {
-        const text = lastUser.content
-          .filter((b: { type?: string; text?: string }) => b.type === 'text' && typeof b.text === 'string')
-          .map((b: { text?: string }) => b.text ?? '')
-          .join(' ')
-        const db = getDb(ws, resolved.projectDir)
-        const hit = buildHitInjection(db, ws, sid, text, {
-          hitTopK: resolved.hitTopK,
-          hitStopwords: resolved.hitStopwords,
-          titleMax: resolved.titleMax,
-        }, resolved.projectDir)
-        try {
-          appendFileSync(join(ws, resolved.projectDir, 'dream-debug.log'), `[${new Date().toISOString()}] hit-chain pid=${process.pid} sid=${shortSessionId(sid)} textLen=${text.length} hit=${hit === null ? 'null' : 'yes'}\n`)
-        } catch { /* 日志失败不阻塞 */ }
+        const hit = runHitChain(ws, sid, userTextOf(lastUser))
         if (hit !== null) {
           const rewritten = [...decision.messages]
           rewritten.splice(rewritten.indexOf(lastUser), 0, createMemorySnapshotMessage(hit.text, { kind: 'hit', ids: hit.injectedIds }))

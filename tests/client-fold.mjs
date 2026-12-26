@@ -446,6 +446,28 @@ console.log('=== 9. computeInjectionGroups ===')
   check('记忆 snapshot 不被误识别为反思轮', computeFoldGroups(s).length === 0)
 }
 
+// ---- 9b. v0.39.0：首轮 = 快照 + 命中两块同轮（先首轮注入、再关键词命中） ----
+{
+  const FIRST = '===== 长期记忆 =====\n【关于你】x'
+  const HIT = '可能相关的记忆，仅供参考：\n[fact:abc] 内容'
+  // 与 host 端 createMemorySnapshotMessage 同形：元数据在 sections 的 __meta__ 节
+  const src = (kind, text) => ({ kind: 'plugin:meow-memory', form: 'snapshot', sections: [{ name: '__meta__', text: JSON.stringify({ kind, ids: [] }) }, { name: '长期记忆', text }] })
+  const nodes = new Map([
+    ['ctx-1st', contextNode('ctx-1st', FIRST, turnLoc(1), src('initial', FIRST))],
+    ['ctx-hit-1st', contextNode('ctx-hit-1st', HIT, turnLoc(1), src('hit', HIT))],
+    ['u-1st', userNode('u-1st', turnLoc(1), [{ type: 'text', text: '第一句' }])],
+    ['ctx-hit-2', contextNode('ctx-hit-2', HIT, turnLoc(2), src('hit', HIT))],
+    ['u-2', userNode('u-2', turnLoc(2), [{ type: 'text', text: '第二句' }])],
+  ])
+  const s = snapshot(['ctx-1st', 'ctx-hit-1st', 'u-1st', 'ctx-hit-2', 'u-2'], nodes,
+    (t) => (t === 1 ? ['ctx-1st', 'ctx-hit-1st', 'u-1st'] : ['ctx-hit-2', 'u-2']))
+  const injs = computeInjectionGroups(s)
+  check('同轮两块注入按出现顺序成组：先首轮、后命中', injs.length === 3 &&
+    injs[0]?.id === 'ctx-1st' && injs[0]?.kind === 'first' && injs[1]?.id === 'ctx-hit-1st' && injs[1]?.kind === 'hit' && injs[2]?.id === 'ctx-hit-2')
+  check('同轮两块注入都带 turn 号（0.2.x 回退落点用）', injs[0]?.turn === 1 && injs[1]?.turn === 1)
+  check('同轮快照 + 命中不被误识别为反思轮', computeFoldGroups(s).length === 0)
+}
+
 // ---- 10. 注入消息时钟（对齐 dsh formatMessageClock 规则） ----
 console.log('=== 10. formatInjectionClock ===')
 {
