@@ -10,9 +10,10 @@
  * - 独立轮（host 走 followup：prompt 即 turn 首节点）：整个 turn 折叠，
  *   含该轮自己的 turn-tail footer；
  * - 共享轮（旧会话数据 / 宿主回退 steer）：prompt 所在 turn 内、位于 prompt 之后的
- *   全部节点（排除 user/steering，防止误折叠反思期间用户插入的消息；保留 turn-tail
- *   ——它与正常轮工作汇报共用，藏掉会连复制/点赞行一起消失），用快照的
- *   locations.getTurn(turn) 获取。
+ *   全部节点（保留 turn-tail——它与正常轮工作汇报共用，藏掉会连复制/点赞行一起
+ *   消失），用快照的 locations.getTurn(turn) 获取。
+ * 两种形状都只收到本轮第一个 user / steering 节点之前（#152）：反思 / dream 运行
+ * 期间用户发的消息会被宿主拼进同一轮，其后的是对用户的回复，不折叠。
  * 合并：同一 turn 内同 variant 的多个 prompt（dream 多组连着一个 turn，2026-09-10
  * 用户拍板「一个 dream 任务一个 turn 一根横条」）只出一条横条，锚在首个 prompt，
  * 覆盖到 turn 末尾。
@@ -49,7 +50,7 @@ export interface FoldGroup {
   /** 起点 context 节点的 key（快照 chat 节点 key，全局唯一）。 */
   readonly id: string
   readonly variant: FoldVariant
-  /** 折叠的节点 keys（按渲染顺序；不含 user/steering/turn-tail）。 */
+  /** 折叠的节点 keys（按渲染顺序；不含 user/steering/turn-tail；用户消息之后的节点不进组）。 */
   readonly keys: readonly string[]
   /** memory_remember 调用次数（"新增记忆 N 条"）。 */
   readonly rememberCount: number
@@ -232,20 +233,33 @@ export function computeFoldGroups(snapshot: ConversationSnapshot): FoldGroup[] {
     })
     const turnKeys = scanned.length > 0 ? scanned : snapshot.chat.locations.getTurn(anchor.turn)
     const startIdx = turnKeys.indexOf(anchor.key)
+    // #152：只收到本轮第一个 user / steering 节点之前。反思 / dream 轮运行期间用户发消息，
+    // 宿主会把消息拼进同一轮（next-step），其后的 tool-call / assistant 回复 / turn-tail
+    // 都是在回答用户——原先「一直收到轮尾」把它们整段藏进折叠栏，页面上看起来像干完活
+    // 没反馈。遇 user / steering 即截断：之后的内容一律不碰。
+    const afterStart = turnKeys.slice(startIdx === -1 ? 0 : startIdx)
+    const stopIdx = afterStart.findIndex((k) => {
+      const n = nodes.get(k)
+      return n !== undefined && (n.kind === 'user' || n.kind === 'steering')
+    })
+    const segment = stopIdx === -1 ? afterStart : afterStart.slice(0, stopIdx)
     // 轮的归属（2026-09-10 双形状）：
     // - startIdx === 0：独立 memory 轮（host 走 followup，0.1.2/0.1.3+ 都支持）——
     //   整个 turn 都是 memory 的，turn-tail（该轮自己的复制/耗时 footer）一并折叠，
     //   展开横条即见；
     // - startIdx > 0：共享轮（旧会话数据，或宿主无 followup 回退 steer）——prompt
     //   在正常轮中间，turn-tail 是正常轮工作汇报的操作行，必须保持可见。
-    const ownsTurn = startIdx === 0
-    const keys = turnKeys
-      .slice(startIdx === -1 ? 0 : startIdx)
-      .filter((k) => {
-        const n = nodes.get(k)
-        return n !== undefined && n.kind !== 'user' && n.kind !== 'steering'
-          && (n.kind !== 'turn-tail' || ownsTurn)
-      })
+    // 混入用户消息的轮（#152）同样不归 memory：turn-tail 是用户那条回复的操作行。
+    const ownsTurn = startIdx === 0 && stopIdx === -1
+    const keys = segment.filter((k) => {
+      const n = nodes.get(k)
+      if (n === undefined || n.kind === 'user' || n.kind === 'steering') return false
+      if (n.kind === 'turn-tail') return ownsTurn
+      // 本插件的注入（关键词命中 / 长期记忆快照）各有自己的注入横条（computeInjectionGroups），
+      // 不归反思 / dream 组：拼进来的用户消息前面常跟着一条命中注入，卷进反思组的话
+      // 它只能从反思卡片里看，自己的横条也错位。
+      return !(n.kind === 'context' && isMeowSource((n.data as ContextLike).source) && !isMemoryPrompt(n))
+    })
     const counts = { remember: 0, update: 0 }
     // PTC 子调用计数按 callId 全组去重（顶层节点与嵌套 subCalls 理论上不相交——
     // 子调用只经 ptc-dispatch 事件投影进根卡片的 subCalls——去重是投影形状
@@ -256,7 +270,9 @@ export function computeFoldGroups(snapshot: ConversationSnapshot): FoldGroup[] {
       const n = nodes.get(k)
       if (n === undefined) continue
       countMemoryCalls(n, seenCalls, counts)
-      if (n.kind === 'assistant') {
+      // assistant 节点的 kind 在现行宿主上是 'assistant-step'（见 client.ts enhanceClone 注），
+      // 旧宿主与旧夹具是 'assistant'：两种都认，只认后者的话横条永远进不了「进行中」。
+      if (n.kind === 'assistant' || n.kind === 'assistant-step') {
         const data = n.data as AssistantChatData
         if (data.status === 'running') status = 'running'
         else if (data.status === 'interrupted' && status !== 'running') status = 'interrupted'
@@ -268,15 +284,25 @@ export function computeFoldGroups(snapshot: ConversationSnapshot): FoldGroup[] {
 }
 
 /** memory 任务占据的 turn 号集合（2026-09-10，0.1.5 右侧 turn 导航条隐藏用）：
- *  含任一 reflect/dream prompt 的 turn。快照缺 chat 时返回空集。 */
+ *  含 reflect/dream prompt、且整轮没有任何用户消息的 turn。混入用户消息的轮
+ *  （#152：反思 / dream 运行期间发的消息被拼进同一轮）承载着真实问答，导航条上
+ *  要留刻度。快照缺 chat 时返回空集。 */
 export function memoryTurnNumbers(snapshot: ConversationSnapshot): ReadonlySet<number> {
   const out = new Set<number>()
   if (snapshot?.chat === undefined) return out
-  for (const key of chatKeyOrder(snapshot)) {
+  const order = chatKeyOrder(snapshot)
+  const userTurns = new Set<number>()
+  for (const key of order) {
+    const node = snapshot.chat.nodes.get(key)
+    if (node === undefined || (node.kind !== 'user' && node.kind !== 'steering')) continue
+    const turn = turnOf(node)
+    if (turn !== undefined) userTurns.add(turn)
+  }
+  for (const key of order) {
     const node = snapshot.chat.nodes.get(key)
     if (node === undefined || !isMemoryPrompt(node)) continue
     const turn = turnOf(node)
-    if (turn !== undefined) out.add(turn)
+    if (turn !== undefined && !userTurns.has(turn)) out.add(turn)
   }
   return out
 }

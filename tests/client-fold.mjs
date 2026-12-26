@@ -156,18 +156,21 @@ console.log('=== 2.5 独立轮折叠 turn-tail / 共享轮保留 turn-tail ===')
   check('共享轮：memory 段照常折叠', gB.keys.includes('ctx-1') && gB.keys.includes('tool-1'))
 }
 {
-  // memoryTurnNumbers（2026-09-10 导航条隐藏用）：含 reflect/dream prompt 的 turn 集合
+  // memoryTurnNumbers（2026-09-10 导航条隐藏用）：含 reflect/dream prompt 的 turn 集合。
+  // #152：混入用户消息的轮承载真实问答，不隐藏。
   const nodesD = new Map([
-    ['user-1', userNode('user-1', turnLoc(2))],
     ['ctx-r', contextNode('ctx-r', REFLECT, turnLoc(2))],
     ['asst-1', assistantNode('asst-1', turnLoc(2), 'settled')],
     ['ctx-d0', contextNode('ctx-d0', DREAM, turnLoc(5))],
     ['ctx-d1', contextNode('ctx-d1', DREAM, turnLoc(5))],
+    ['user-7', userNode('user-7', turnLoc(7))],
+    ['ctx-m', contextNode('ctx-m', REFLECT, turnLoc(7))],
+    ['asst-7', assistantNode('asst-7', turnLoc(7), 'settled')],
     ['user-9', userNode('user-9', turnLoc(9))],
     ['asst-9', assistantNode('asst-9', turnLoc(9), 'settled')],
   ])
   const sD = snapshot(
-    ['user-1', 'ctx-r', 'asst-1', 'ctx-d0', 'ctx-d1', 'user-9', 'asst-9'],
+    ['ctx-r', 'asst-1', 'ctx-d0', 'ctx-d1', 'user-7', 'ctx-m', 'asst-7', 'user-9', 'asst-9'],
     nodesD,
     () => [],
   )
@@ -175,7 +178,60 @@ console.log('=== 2.5 独立轮折叠 turn-tail / 共享轮保留 turn-tail ===')
   check('memoryTurnNumbers：reflect turn 入集合', turnsD.has(2))
   check('memoryTurnNumbers：dream 多 prompt 同 turn 去重', turnsD.has(5) && [...turnsD].filter((t) => t === 5).length === 1)
   check('memoryTurnNumbers：正常轮不进集合', !turnsD.has(9) && turnsD.size === 2)
+  check('memoryTurnNumbers：混入用户消息的轮不进集合（#152）', !turnsD.has(7))
   check('memoryTurnNumbers：无 chat 快照返回空集', memoryTurnNumbers(undefined).size === 0)
+}
+{
+  // 反思轮中途用户发消息（#152）：宿主把消息拼进同一轮，之后的回复是对用户的回答。
+  // 形状取自报告人的 Turn 20：反思 prompt → memory 工具 → 命中注入 + 用户消息 → 正式回复。
+  const HIT = '可能相关的记忆，仅供参考：\n[fact:abc] 内容'
+  const hitSource = { kind: 'plugin', plugin: 'meow-memory', form: 'snapshot', memory: { kind: 'hit' }, sections: [] }
+  const order = ['ctx-r', 'asst-1', 'tool-1', 'tool-2', 'ctx-hit', 'user-1', 'tool-3', 'asst-2', 'tail-1']
+  const nodes = new Map([
+    ['ctx-r', contextNode('ctx-r', REFLECT, turnLoc(20))],
+    ['asst-1', assistantNode('asst-1', turnLoc(20), 'settled')],
+    ['tool-1', toolNode('tool-1', turnLoc(20), 'memory_remember')],
+    ['tool-2', toolNode('tool-2', turnLoc(20), 'memory_remember')],
+    ['ctx-hit', contextNode('ctx-hit', HIT, turnLoc(20), hitSource)],
+    ['user-1', userNode('user-1', turnLoc(20), [{ type: 'text', text: '帮我改一下 x' }])],
+    ['tool-3', toolNode('tool-3', turnLoc(20), 'bash')],
+    ['asst-2', assistantNode('asst-2', turnLoc(20), 'settled')],
+    ['tail-1', { key: 'tail-1', kind: 'turn-tail', location: turnLoc(20), data: { turn: 20 } }],
+  ])
+  const s = snapshot(order, nodes, (t) => (t === 20 ? order : []))
+  const groups = computeFoldGroups(s)
+  check('#152 只出一根横条，锚在反思 prompt', groups.length === 1 && groups[0].id === 'ctx-r')
+  const g = groups[0]
+  check('#152 反思段（prompt + memory 工具）照常折叠', g.keys.join() === ['ctx-r', 'asst-1', 'tool-1', 'tool-2'].join(), `keys=${g.keys.join()}`)
+  check('#152 用户消息之后的正式回复 / 工具调用不折叠', !g.keys.includes('asst-2') && !g.keys.includes('tool-3'))
+  check('#152 混入用户消息的轮：turn-tail 不折叠（用户那条回复的操作行）', !g.keys.includes('tail-1'))
+  check('#152 用户消息前的命中注入不卷进反思组（归注入横条）', !g.keys.includes('ctx-hit'))
+  check('#152 计数只算反思段（remember=2）', g.rememberCount === 2 && g.updateCount === 0)
+  check('#152 命中注入照常被识别为注入组', computeInjectionGroups(s).some((inj) => inj.id === 'ctx-hit' && inj.kind === 'hit'))
+  check('#152 混合轮承载真实问答：导航条不隐藏', memoryTurnNumbers(s).size === 0)
+  // 对照：同一轮没有用户消息 → 整轮折叠（含 turn-tail），导航条隐藏
+  const orderPure = ['ctx-r', 'asst-1', 'tool-1', 'tool-2', 'asst-2', 'tail-1']
+  const nodesPure = new Map(orderPure.map((key) => [key, nodes.get(key)]))
+  const sPure = snapshot(orderPure, nodesPure, (t) => (t === 20 ? orderPure : []))
+  const [gPure] = computeFoldGroups(sPure)
+  check('#152 纯反思轮：整轮折叠（含 turn-tail）', gPure.keys.join() === orderPure.join(), `keys=${gPure.keys.join()}`)
+  check('#152 纯反思轮：导航条照常隐藏', memoryTurnNumbers(sPure).has(20))
+}
+{
+  // steering 插话：同样在插话处截断，其后的 dream 组 prompt / 回复不卷进同一根横条
+  const order = ['ctx-d0', 'tool-0', 'steer-1', 'ctx-d1', 'asst-1', 'tail-1']
+  const nodes = new Map([
+    ['ctx-d0', contextNode('ctx-d0', DREAM, turnLoc(8))],
+    ['tool-0', toolNode('tool-0', turnLoc(8), 'memory_remember')],
+    ['steer-1', steeringNode('steer-1', turnLoc(8))],
+    ['ctx-d1', contextNode('ctx-d1', DREAM, turnLoc(8))],
+    ['asst-1', assistantNode('asst-1', turnLoc(8), 'settled')],
+    ['tail-1', { key: 'tail-1', kind: 'turn-tail', location: turnLoc(8), data: { turn: 8 } }],
+  ])
+  const s = snapshot(order, nodes, (t) => (t === 8 ? order : []))
+  const groups = computeFoldGroups(s)
+  check('#152 steering：仍只出一根横条', groups.length === 1)
+  check('#152 steering：插话处截断', groups[0].keys.join() === ['ctx-d0', 'tool-0'].join(), `keys=${groups[0]?.keys.join()}`)
 }
 {
   // 同轮同任务合并（2026-09-10）：dream 三组连在一个独立 turn 里 → 只出一根横条
@@ -215,6 +271,18 @@ console.log('=== 3. 状态判定 ===')
   check('running', mk('running').status === 'running')
   check('interrupted', mk('interrupted').status === 'interrupted')
   check('settled → done', mk('settled').status === 'done')
+  // assistant 节点在现行宿主上注册的 kind 是 'assistant-step'（client.ts enhanceClone 同注）：
+  // 只认 'assistant' 的话横条永远进不了「进行中 / 已中断」。
+  const mkKind = (kind, status) => {
+    const nodes = new Map([
+      ['ctx-1', contextNode('ctx-1', REFLECT, turnLoc(5))],
+      ['asst-1', { key: 'asst-1', kind, location: turnLoc(5), data: { status } }],
+    ])
+    return computeFoldGroups(snapshot(['ctx-1', 'asst-1'], nodes, () => ['ctx-1', 'asst-1']))[0]
+  }
+  check("kind='assistant-step' running → running", mkKind('assistant-step', 'running').status === 'running')
+  check("kind='assistant-step' interrupted → interrupted", mkKind('assistant-step', 'interrupted').status === 'interrupted')
+  check("kind='assistant-step' settled → done", mkKind('assistant-step', 'settled').status === 'done')
 }
 
 // ---- 4. dream 变体 + unresolved 跳过 + 非 meow-memory 不管 ----
