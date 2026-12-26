@@ -261,7 +261,7 @@ async function captureWarn(run) {
   const { ctx, registrations } = makeCtx({ menus: () => menusAvailable })
   const warnings = await captureWarn(async () => {
     const dispose = m2.startTrustMenu(ctx)
-    await sleep(30) // 3 次 × 1ms，早已到上限
+    for (let i = 0; i < 10; i++) await sleep(5) // 每轮至少跨一个定时器阶段：机器再卡，3 次 1ms 重试也一定先跑完，再放服务进来
     check('服务始终不来：到上限放弃，不注册（真·旧宿主）', registrations.length === 0)
     menusAvailable = true
     await sleep(10)
