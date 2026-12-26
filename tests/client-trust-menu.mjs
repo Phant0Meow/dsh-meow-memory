@@ -7,6 +7,9 @@
  * 3. resolve 状态三分支：未信任→可点项；已信任→disabled；门未启用→不出现。
  * 4. resolve 拿不到工作区路径 / fetch 失败 → 不出现或退化为可点项（不猜已信任）。
  * 5. run：POST 成功/失败各弹对应 Toast；disposer 注销菜单项与图标。
+ * 6. 服务晚到（#156）：分派器先不注册，有界轮询，服务一到就注册一次；dispose 后不再注册；
+ *    轮询到期放弃。
+ * 7. 路径来源：0.3.0-rc.4 起 target 自带 path 优先；旧宿主退回 workspaces 快照（resolve 时现取）。
  *
  * 运行：node tests/client-trust-menu.mjs（内部 esbuild 现场打包源码，保证与 src 同步）。
  */
@@ -36,6 +39,7 @@ function check(name, ok, detail = '') {
   else { failed++; console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`) }
 }
 const tick = () => new Promise((resolve) => { setImmediate(resolve) })
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 const WS = 'D:/ws-one'
 
@@ -45,6 +49,8 @@ function installFetch(behavior) {
 }
 
 function makeCtx({ menus = true, workspaces = true, fetchBehavior } = {}) {
+  // menus / workspaces 可以传函数：每次 get 现算（模拟服务比插件晚就绪）
+  const live = (flag) => (typeof flag === 'function' ? flag() : flag)
   const registrations = []
   const notifications = []
   const iconDefinitions = []
@@ -52,7 +58,7 @@ function makeCtx({ menus = true, workspaces = true, fetchBehavior } = {}) {
   const effectDisposers = []
   const ctx = {
     get: (name) => {
-      if (name === 'contextMenus' && menus) {
+      if (name === 'contextMenus' && live(menus)) {
         return {
           register: (contribution) => {
             registrations.push(contribution)
@@ -61,7 +67,7 @@ function makeCtx({ menus = true, workspaces = true, fetchBehavior } = {}) {
           notify: (text, success) => { notifications.push({ text, success }) },
         }
       }
-      if (name === 'workspaces' && workspaces) {
+      if (name === 'workspaces' && live(workspaces)) {
         return {
           list: {
             getSnapshot: () => ({
@@ -97,13 +103,15 @@ console.log('=== client-trust-menu ===')
   const { ctx, registrations, effectDisposers } = makeCtx({ menus: false })
   let threw = false
   let dispose
+  check('无 contextMenus：单次安装返回 null（重不重试由分派器决定）', m.installTrustMenu(ctx) === null)
   try {
-    dispose = m.installTrustMenu(ctx)
+    dispose = m.startTrustMenu(ctx)
   } catch {
     threw = true
   }
-  check('无 contextMenus：不抛且返回 disposer', threw === false && typeof dispose === 'function')
+  check('无 contextMenus：分派器不抛且返回 disposer', threw === false && typeof dispose === 'function')
   check('无 contextMenus：不注册菜单项', registrations.length === 0 && effectDisposers.length === 0)
+  dispose()
 }
 
 // ── 2. 注册契约 ────────────────────────────────────────────────────────────
@@ -194,6 +202,111 @@ async function resolveWith(behavior, workspaceId = 'w1') {
   const dispose = m.installTrustMenu(ctx)
   dispose()
   check('disposer：菜单项被注销', registrations[0]?.__disposed === true)
+}
+
+/** 接住 console.warn：放弃重试时要有留痕，同时不让测试输出变脏。 */
+async function captureWarn(run) {
+  const warnings = []
+  const original = console.warn
+  console.warn = (...args) => { warnings.push(args.map(String).join(' ')) }
+  try {
+    await run(warnings)
+  } finally {
+    console.warn = original
+  }
+  return warnings
+}
+
+// ── 6. 服务晚到（#156 冷启动竞态）：分派器有界轮询 ──────────────────────────
+// contextMenus 由官方插件提供、要等 slots / locale / shortcuts 就绪，冷启动时常比本插件晚；
+// 原先只在 apply 时取一次，取不到就整个页面生命周期都不注册。
+{
+  const m2 = await loadModule() // 独立模块实例：重试节奏的测试旋钮不影响其他用例
+  m2.setTrustMenuRetryForTest(2, 50)
+  let menusAvailable = false
+  const { ctx, registrations, effectDisposers } = makeCtx({ menus: () => menusAvailable })
+  const warnings = await captureWarn(async () => {
+    const dispose = m2.startTrustMenu(ctx)
+    check('服务缺席：分派器先不注册，返回 disposer', registrations.length === 0 && typeof dispose === 'function')
+    await sleep(15)
+    check('服务缺席：轮询期间不注册', registrations.length === 0)
+    menusAvailable = true
+    await sleep(15)
+    check('服务晚到：有界重试后注册一次（#156）', registrations.length === 1 && registrations[0].id === 'meow-memory.trust',
+      `registrations=${registrations.length}`)
+    await sleep(10)
+    check('服务到达后不重复注册', registrations.length === 1)
+    dispose()
+    check('服务晚到：disposer 注销已装上的菜单项', registrations[0]?.__disposed === true && effectDisposers.length === 1)
+    const count = registrations.length
+    await sleep(10)
+    check('dispose 后不再注册', registrations.length === count)
+  })
+  check('中途正常装上：不告警', warnings.length === 0, warnings.join(' | '))
+}
+{
+  const m2 = await loadModule()
+  m2.setTrustMenuRetryForTest(1, 3)
+  const { ctx, registrations } = makeCtx({ menus: false })
+  await captureWarn(async () => {
+    m2.startTrustMenu(ctx)() // 返回值即 disposer
+    await sleep(10)
+    check('dispose 在服务到达前：之后不再注册', registrations.length === 0)
+  })
+}
+{
+  const m2 = await loadModule()
+  m2.setTrustMenuRetryForTest(1, 3)
+  let menusAvailable = false
+  const { ctx, registrations } = makeCtx({ menus: () => menusAvailable })
+  const warnings = await captureWarn(async () => {
+    const dispose = m2.startTrustMenu(ctx)
+    await sleep(30) // 3 次 × 1ms，早已到上限
+    check('服务始终不来：到上限放弃，不注册（真·旧宿主）', registrations.length === 0)
+    menusAvailable = true
+    await sleep(10)
+    check('放弃后服务才到也不再注册', registrations.length === 0)
+    dispose()
+  })
+  check('放弃时留一条 warn（区分旧宿主与注入没拿到）', warnings.filter((w) => w.includes('contextMenus')).length === 1,
+    warnings.join(' | '))
+}
+
+// ── 7. 路径来源：target.path 优先；旧宿主退回 workspaces 快照（resolve 时现取）──
+{
+  // DSH 0.3.0-rc.4 起 target 自带 path：workspaces 服务缺席也照常出菜单项
+  const calls = []
+  const { ctx, registrations } = makeCtx({
+    workspaces: false,
+    fetchBehavior: async ({ method, body }) => {
+      calls.push({ method, body })
+      return method === 'POST'
+        ? { ok: true, json: async () => ({ ok: true, trusted: true }) }
+        : { ok: true, json: async () => ({ enabled: true, trusted: false }) }
+    },
+  })
+  m.installTrustMenu(ctx)
+  const items = await registrations[0].resolve({ workspaceId: 'w1', path: WS, displayTitle: 'ws-one' })
+  check('target.path：workspaces 服务缺席也出菜单项', items.length === 1 && items[0].id === 'trust', JSON.stringify(items))
+  items[0].run()
+  await tick()
+  const post = calls.find((c) => c.method === 'POST')
+  check('target.path：POST 带的是 target 给的目录', JSON.parse(post?.body ?? '{}').path === WS, JSON.stringify(post))
+}
+{
+  // 旧宿主（target 无 path）：workspaces 在安装之后才就绪——resolve 时现取，不算拿不到
+  let workspacesReady = false
+  const { ctx, registrations } = makeCtx({
+    workspaces: () => workspacesReady,
+    fetchBehavior: async () => ({ ok: true, json: async () => ({ enabled: true, trusted: false }) }),
+  })
+  m.installTrustMenu(ctx)
+  const before = await registrations[0].resolve({ workspaceId: 'w1', displayTitle: 'ws-one' })
+  check('旧宿主：workspaces 未就绪时不出现（不猜路径）', before.length === 0)
+  workspacesReady = true
+  const after = await registrations[0].resolve({ workspaceId: 'w1', displayTitle: 'ws-one' })
+  check('旧宿主：workspaces 就绪后出现（resolve 时现取，#156）', after.length === 1 && after[0].id === 'trust',
+    JSON.stringify(after))
 }
 
 console.log(failed === 0 ? `\nclient-trust-menu: ${passed} passed` : `\nclient-trust-menu: ${passed} passed, ${failed} FAILED`)

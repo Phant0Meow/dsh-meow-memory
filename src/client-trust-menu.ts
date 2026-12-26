@@ -13,8 +13,16 @@
  *   - 已信任 → 「记忆库已信任 ✓」禁用。
  * 拿不到 contextMenus（旧版 DSH）时什么都不注册，插件其余功能照常。
  *
- * 路径来源：ctx.workspaces.list 快照的 WorkspaceView.path（canonical host
- * directory path），客户端不自己拼；宿主侧再校验目录真实存在才写注册表。
+ * 路径来源：优先用菜单 target 自带的 path（DSH 0.3.0-rc.4 起宿主随 target 给出工作区
+ * 目录，见 dsh-client-ui-workspace Rows.tsx 的 workspaceMenuTarget）；更早的宿主退回
+ * ctx.workspaces.list 快照的 WorkspaceView.path（canonical host directory path），
+ * 客户端不自己拼；宿主侧再校验目录真实存在才写注册表。
+ *
+ * 服务晚到（#156）：contextMenus 由官方插件 dsh-client-ui-context-menu 提供，它自己
+ * 还要等 slots / locale / shortcuts 就绪，冷启动时常常比本插件晚——只在 apply 时取一次
+ * 的话，取不到就整个页面生命周期都不注册，工作区菜单里永远只有官方四项。所以入口走
+ * startTrustMenu：拿不到服务先不注册，有界轮询，服务一到就补上；轮询到期（真·旧宿主）
+ * 打一条 warn 留痕后放弃。workspaces 同理不在安装时固化，resolve 时现取。
  *
  * 图标：官方 contextMenu.icon keyed 槽（没有该槽的版本等不到声明，不抛）。
  */
@@ -28,9 +36,28 @@ const ICON_KEY = 'meow-memory.trust'
 /** 菜单项顺序：重命名 100 → 本项 150 → 归档所有会话 250 → 删除 300。 */
 const MENU_ORDER = 150
 
+/** contextMenus 服务晚到的有界重试节奏（生产 1s × 30；测试可调）。 */
+let menuRetryMs = 1000
+let menuRetryMax = 30
+
+/** 测试专用：调整菜单服务晚到重试的节奏与上限。 */
+export function setTrustMenuRetryForTest(intervalMs: number, maxAttempts: number): void {
+  menuRetryMs = intervalMs
+  menuRetryMax = maxAttempts
+}
+
 /** 宿主菜单 target（工作区行）的最小结构。 */
 interface WorkspaceTarget {
   workspaceId?: unknown
+  /** 0.3.0-rc.4 起随 target 给出的工作区目录；更早的宿主没有这个字段。 */
+  path?: unknown
+}
+
+/** 受限 client ctx 里用到的最小面（可选服务走 ctx.get，不进 inject）。 */
+export interface TrustMenuHost {
+  get?: (name: string) => unknown
+  effect?: (fn: () => () => void, label?: string) => () => void
+  slots?: { inject?: (name: string, fn: () => () => void) => () => void; register?: (definition: unknown, component: unknown) => () => void }
 }
 
 /** 查询超时：菜单等 resolve 的预算 1000ms，留出余量超时即按未信任展示。 */
@@ -94,23 +121,19 @@ function TrustIcon(): unknown {
 }
 
 /**
- * 注册工作区菜单「信任记忆库」项。
+ * 注册工作区菜单「信任记忆库」项（单次尝试）。
  * @param ctx - client 根上下文（可选服务走 ctx.get，不塞 inject 数组）。
- * @returns disposer（注销菜单项与图标）。
+ * @returns disposer（注销菜单项与图标）；拿不到 contextMenus / effect 时返回 null
+ *   （服务没到或旧宿主没有——是否重试由调用方决定，这里不猜）。
  */
-export function installTrustMenu(ctx: {
-  get?: (name: string) => unknown
-  effect?: (fn: () => () => void, label?: string) => () => void
-  slots?: { inject?: (name: string, fn: () => () => void) => () => void; register?: (definition: unknown, component: unknown) => () => void }
-}): () => void {
+export function installTrustMenu(ctx: TrustMenuHost): (() => void) | null {
   const contextMenus = ctx.get?.('contextMenus') as {
     register?: (contribution: unknown) => () => void
     notify?: (text: string, success: boolean) => void
   } | undefined
   if (contextMenus === undefined || typeof contextMenus.register !== 'function' || typeof ctx.effect !== 'function') {
-    return () => {}
+    return null
   }
-  const workspaces = ctx.get?.('workspaces')
   let menuDispose: (() => void) | undefined
   try {
     menuDispose = ctx.effect(() => (contextMenus.register as (contribution: unknown) => () => void)({
@@ -120,7 +143,10 @@ export function installTrustMenu(ctx: {
       resolve: async (target: WorkspaceTarget): Promise<unknown[]> => {
         const workspaceId = typeof target.workspaceId === 'string' ? target.workspaceId : ''
         if (workspaceId.length === 0) return []
-        const path = pathOfWorkspace(workspaces, workspaceId)
+        // 旧宿主没有 target.path 时查 workspaces 快照——每次 resolve 现取：该服务也可能
+        // 比本插件晚就绪，安装时固化会把「还没到」永久定格成「拿不到路径」。
+        const path = (typeof target.path === 'string' && target.path.length > 0 ? target.path : undefined)
+          ?? pathOfWorkspace(ctx.get?.('workspaces'), workspaceId)
         if (path === undefined) return []
         const status = await queryStatus(path)
         if (status !== null && !status.enabled) return []
@@ -171,5 +197,50 @@ export function installTrustMenu(ctx: {
     } catch {
       /* 同上 */
     }
+  }
+}
+
+/**
+ * 启动工作区「信任记忆库」入口（分派器，#156）：宿主已有 contextMenus → 立即注册；
+ * 还没有 → 先不注册，有界轮询，服务一到就补上（冷启动竞态，与「记忆参与」菜单
+ * startParticipationMenu 同一套做法）。轮询到期（真·旧宿主）打一条 warn 后放弃。
+ * @param ctx - client 根上下文。
+ * @returns disposer（停轮询、注销已装上的菜单项与图标）。
+ */
+export function startTrustMenu(ctx: TrustMenuHost): () => void {
+  const official = installTrustMenu(ctx)
+  if (official !== null) return official
+  let installed: (() => void) | null = null
+  let disposed = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (typeof ctx?.get === 'function') {
+    let attempts = 0
+    const tick = (): void => {
+      timer = undefined
+      if (disposed) return
+      attempts++
+      try {
+        installed = installTrustMenu(ctx)
+      } catch (e) {
+        console.warn('[meow-memory] 信任菜单注册失败（入口不可用，其余功能照常）：', e)
+      }
+      if (installed !== null) return
+      if (attempts < menuRetryMax) {
+        timer = setTimeout(tick, menuRetryMs)
+        return
+      }
+      console.warn(`[meow-memory] 工作区信任菜单：等了 ${attempts} 次仍拿不到 contextMenus 服务，入口不注册（其余功能照常）`)
+    }
+    timer = setTimeout(tick, menuRetryMs)
+  }
+  return () => {
+    disposed = true
+    if (timer !== undefined) clearTimeout(timer)
+    try {
+      installed?.()
+    } catch {
+      /* 注销失败不阻塞 */
+    }
+    installed = null
   }
 }
