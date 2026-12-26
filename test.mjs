@@ -575,6 +575,30 @@ check('check gate passes after interval', dbW.claimCheckGate(0) === true)
   for (const root of roots) rmSync(root, { recursive: true, force: true })
 }
 
+// #160: 已从磁盘删除的工作区（window-index 里的映射还在）不被 dream 扫描 / 检查门重新建出来
+{
+  // 目录名让已删除的排在字典序首位：检查门原先落在「排序首个」工作区上
+  const parent = mkdtempSync(join(tmpdir(), 'mm-gone-'))
+  const goneA = join(parent, 'a-deleted')
+  const goneB = join(parent, 'b-deleted-untouched')
+  const liveC = join(parent, 'c-live')
+  const cfg = { enabled: true, idleMinutes: 180, checkMinutes: 15, suppressWindows: [], suppressLeadMinutes: 15, timeZone: 'UTC', rulesReviewDays: 2 }
+  const dbC = getDb(liveC, '.dsh-meow')
+  dbC.touchWindow('win-gone-c', liveC, Date.now()) // 刚有活动：不空闲，扫描只读判定、不进 resume 链
+  dbC.insert({ level: 'fact', content: '还在的工作区', project: 'dsh', source_session: 'win-gone-c', created_at: 100 })
+  const index = new Map([['win-gone-a', goneA], ['win-gone-b', goneB], ['win-gone-c', liveC]])
+  dreamSweepOnce({ get: () => undefined }, cfg, '.dsh-meow', index)
+  check('sweep: workspace without memory.db is not recreated (#160)', !existsSync(goneA) && !existsSync(goneB))
+  dreamSweepTick({}, cfg, '.dsh-meow', index)
+  check('tick: check gate skips deleted workspaces, nothing recreated (#160)', !existsSync(goneA) && !existsSync(goneB))
+  const gate = dbC.db.prepare(`SELECT value FROM dream_meta WHERE key = 'last_check'`).get()?.value
+  check('tick: gate claimed on the first workspace that has a db', typeof gate === 'number' && gate > 0)
+  dreamSweepTick({}, cfg, '.dsh-meow', new Map([['win-gone-a', goneA]]))
+  check('tick: only deleted workspaces → no gate to claim, no db (#160)', !existsSync(goneA))
+  closeAllDbs()
+  rmSync(parent, { recursive: true, force: true })
+}
+
 // Legacy Hosts expose agents.resume but no ordinary-session controller.
 {
   const ws = mkdtempSync(join(tmpdir(), 'mm-legacy-resume-'))

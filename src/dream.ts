@@ -35,7 +35,7 @@ import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getDb, projectList, withTempDb, type Level, type MemoryRow } from './db.js'
+import { getDb, memoryDbPath, projectList, withTempDb, type Level, type MemoryRow } from './db.js'
 import { decompressAllFrames } from './migrate-v0.js'
 import { fillTemplate, keyedValue, resolveSlotText } from './prompt-loader.js'
 import { readSeen, readWritten } from './inject.js'
@@ -1101,6 +1101,11 @@ export function dreamSweepOnce(ctx: Context, cfg: DreamConfig, dir: string, wind
   }
   const cold: ColdWindow[] = []
   for (const [workspace, sessionIds] of byWorkspace) {
+    // #160：只检查库已存在的工作区。window-index 里的映射不随工作区目录删除而消失，
+    // 而 withTempDb → MemoryDb 构造器会 mkdirSync + 建空库——不拦的话，已从磁盘删掉的
+    // 工作区每轮扫描都被重新建出来（目录下只多一个空 memory.db）。库不存在 = 那里没有
+    // 任何窗口记录，跳过不丢东西；与 loadWindowIndex / collectDreamStates 同款守卫。
+    if (!existsSync(memoryDbPath(workspace, dir))) continue
     let started = false
     try {
       withTempDb(workspace, dir, (db) => {
@@ -1212,8 +1217,12 @@ export function dreamSweepTick(ctx: Context, cfg: DreamConfig | (() => DreamConf
     // 工作区按字典序取首个：windowIndex 是插入序 Map，两实例插入序不同时会各自
     // 抢不同库的门 → 门失效（2026-09-10 复核）；排序后只要有公共工作区，必然
     // 选中同一块库的同一条门记录。零交集的多实例本来无共享状态，无需共门。
-    const gateWorkspaces = [...new Set(windowIndex.values())].sort()
-    if (gateWorkspaces.length === 0 || !getDb(gateWorkspaces[0], dir).claimCheckGate(60_000)) return
+    // 门只落在库已存在的工作区上（#160）：getDb 对不存在的库会建目录、建空库，还会把
+    // 这个目录登记成「本机创建」的可信工作区——排序首个恰好是已删除的工作区时，每 15
+    // 分钟一次 tick 就把它建回来。库都不存在 = 没有任何窗口可检查，直接返回。
+    const gateWorkspace = [...new Set(windowIndex.values())].sort()
+      .find((workspace) => existsSync(memoryDbPath(workspace, dir)))
+    if (gateWorkspace === undefined || !getDb(gateWorkspace, dir).claimCheckGate(60_000)) return
     dreamSweepOnce(ctx, c, dir, windowIndex, onDreamState, workspaceDisabled)
   } catch (error: unknown) {
     console.warn(`[meow-memory] dream sweep failed: ${error instanceof Error ? error.message : String(error)}`)
