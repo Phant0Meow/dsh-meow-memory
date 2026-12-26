@@ -46,6 +46,9 @@ export const CONFIG_DEFAULTS = {
     checkMinutes: 15,
     timeZone: 'Asia/Shanghai',
     rulesReviewDays: DEFAULT_RULES_REVIEW_DAYS,
+    /** #153：会话列表的月牙图标是否全显示（开=已整理 / 整理中 / 已跳过都画；关=只在
+     *  整理进行时画呼吸灯）。纯客户端呈现，host 不消费，随 dreamed-sessions 快照下发。 */
+    showIcons: true,
   },
   delegate: { model: '', effort: '' },
   /** 记忆库自动备份（#37 增量②，默认关）：开启后每次 dream 收尾把 memory.db

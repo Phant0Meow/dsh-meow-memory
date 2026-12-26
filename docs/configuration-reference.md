@@ -1,6 +1,6 @@
 # Configuration reference
 
-All fields are optional (profile patch or `cordis.patch.yml`). **You don't have to hand-edit files**: the DSH settings page has a dedicated "喵记忆" tab for this plugin (peer of General/Models) where every option below is editable in place, saved per-field with one-click restore-to-default (restoring means the plugin's built-in factory default, not the patch baseline); reload/restart the meow-memory plugin after saving for changes to take effect.
+All fields are optional (profile patch or `cordis.patch.yml`). **You don't have to hand-edit files**: the DSH settings page has a dedicated "喵记忆" tab for this plugin (peer of General/Models) where every option below is editable in place, saved per-field with one-click restore-to-default (restoring means the plugin's built-in factory default, not the patch baseline); reload/restart the meow-memory plugin after saving for changes to take effect (exception: `dream.showIcons` is display-only and takes effect on save).
 
 ---
 
@@ -42,6 +42,10 @@ All fields are optional (profile patch or `cordis.patch.yml`). **You don't have 
                                  # windows must follow this fixed zone instead
       rulesReviewDays: 2      # stable rules whose content has not changed for this
                               # many days are skipped in dream round 1 (anti-churn); 0 = off
+      showIcons: true         # session-list moon icons (#153): true = dreamed /
+                              # dreaming / skipped all shown; false = only the
+                              # breathing moon while a dream runs. Display only,
+                              # takes effect on save
     delegate:
       model: ''               # model override for memory work (optional): when set,
                               # reflection turns and dream rounds automatically run on
@@ -116,6 +120,7 @@ Changing it migrates the old directory automatically (same-volume move / cross-v
 | `dream.checkMinutes` | number ≥1 | `15` | Check cycle |
 | `dream.timeZone` | string | `Asia/Shanghai` | Time zone used for the suppression windows |
 | `dream.rulesReviewDays` | number ≥0 | `2` | Stable `rules` whose content has not changed for longer than this many days are skipped in dream round 1; `0` = no filter |
+| `dream.showIcons` | bool | `true` | Whether the session-list moon icons are all shown (#153). `true`: dreamed (pale-yellow moon) / dreaming (breathing moon) / skipped (grey slashed moon) are all drawn; `false`: hides the dreamed and skipped moons and only shows the breathing moon while a dream runs. **Display only** — automatic consolidation, the skip state, injection / retrieval / reflection and all memory data are untouched. Pure client-side presentation, **takes effect on save** (no plugin reload). Other windows that are already open do not follow instantly: they re-sync once when they become visible again; if one still lags, reopen it |
 
 ### delegate
 

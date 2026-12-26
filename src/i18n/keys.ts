@@ -121,6 +121,8 @@ export const UI_KEYS = [
   'settings.field.dream.timeZone.hint',
   'settings.field.dream.rulesReviewDays.label',
   'settings.field.dream.rulesReviewDays.hint',
+  'settings.field.dream.showIcons.label',
+  'settings.field.dream.showIcons.hint',
   'settings.field.promptLang.label',
   'settings.field.promptLang.hint',
   'settings.field.promptLang.placeholder',

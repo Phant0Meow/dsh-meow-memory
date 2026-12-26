@@ -1,6 +1,8 @@
 /**
- * client-dream-icon 纯逻辑测试：readSessionId（React fiber key 读取）/
- * applyDreamIcons（状态槽位追加·React 状态点不动 + 三态幂等）/ mergeIconStates（v0.18.0 三态优先级）。
+ * client-dream-icon 测试：readSessionId（React fiber key 读取）/ applyDreamIcons（状态槽位
+ * 追加·React 状态点不动 + 三态幂等）/ mergeIconStates（v0.18.0 三态优先级）；#153 月牙显示
+ * 开关（filterIconStates / showIconsOf 纯函数 + DOM 桩下的管理器端到端：快照里的开关 →
+ * 画不画、保存后重拉、窗口重新可见重拉、卸载后不再动 DOM）。
  * 运行：node tests/client-dream-icon.mjs（构建后；内部 esbuild 打包源码保证与 src 同步）。
  */
 import { build } from 'esbuild'
@@ -15,7 +17,7 @@ const { outputFiles } = await build({
 })
 const code = new TextDecoder().decode(outputFiles[0].contents)
 const modUrl = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
-const { readSessionId, applyDreamIcons, mergeIconStates, makeSkipMoonSvg, SESSION_ROWS_SEL, DREAM_ICON_ATTR, DREAMING_ATTR, SKIPPED_ATTR, sessionListRootOf, mutationsTouchSessionList } = await import(modUrl)
+const { readSessionId, applyDreamIcons, mergeIconStates, makeSkipMoonSvg, SESSION_ROWS_SEL, DREAM_ICON_ATTR, DREAMING_ATTR, SKIPPED_ATTR, sessionListRootOf, mutationsTouchSessionList, filterIconStates, showIconsOf, notifyDreamIconSettingsChanged, startDreamIconManager } = await import(modUrl)
 
 let passed = 0
 let failed = 0
@@ -203,6 +205,184 @@ check('merge: untouched session stays absent', !mergeIconStates(new Map([['a', '
   check('#144 列表根未知（冷启动）一律相关', mutationsTouchSessionList([{ target: stream }], null) === true)
   check('#144 列表根已被重建移除 一律相关（视图切换）', mutationsTouchSessionList([{ target: stream }], { isConnected: false, contains: list.contains }) === true)
   check('#144 变动目标为空不抛', mutationsTouchSessionList([{ target: null }, {}], root) === false)
+}
+
+// ── #153 月牙显示开关：filterIconStates / showIconsOf（纯函数）+ apply 联动 ──────
+{
+  const states = new Map([['a', 'dreamed'], ['b', 'dreaming'], ['c', 'skipped']])
+  check('#153 开着：状态表原样返回', filterIconStates(states, true) === states)
+  const hidden = filterIconStates(states, false)
+  check('#153 关着：只留整理中的呼吸灯', hidden.size === 1 && hidden.get('b') === 'dreaming')
+  check('#153 裁剪不改动原表（开关翻回来原样恢复）', states.size === 3 && states.get('a') === 'dreamed' && states.get('c') === 'skipped')
+  check('#153 空表两种模式都不抛', filterIconStates(new Map(), false).size === 0 && filterIconStates(new Map(), true).size === 0)
+  check(
+    '#153 快照开关：缺席 / true / 形状不对都按显示，只有显式 false 才关',
+    showIconsOf({}) === true && showIconsOf(undefined) === true && showIconsOf(null) === true
+      && showIconsOf({ showIcons: true }) === true && showIconsOf({ showIcons: 'false' }) === true && showIconsOf({ showIcons: 0 }) === true
+      && showIconsOf({ showIcons: false }) === false,
+  )
+  // 裁剪结果直接喂给 applyDreamIcons：已整理 / 已跳过的既有图标被摘掉（状态点不动），整理中的照画。
+  const dotH = { attrs: {}, remove() {} }
+  const rowH = fakeRow({ key: 'a', return: null }, { slotChildren: [dotH] })
+  applyDreamIcons(states, [rowH])
+  applyDreamIcons(filterIconStates(states, false), [rowH])
+  check('#153 关着：已整理图标被摘掉，状态点保留', rowH.slot.children.length === 1 && rowH.slot.children[0] === dotH)
+  const dotR = { attrs: {}, remove() {} }
+  const rowR = fakeRow({ key: 'b', return: null }, { slotChildren: [dotR] })
+  applyDreamIcons(filterIconStates(states, false), [rowR])
+  check('#153 关着：整理中的呼吸灯照画', rowR.slot.children.length === 2 && rowR.slot.children[0].attrs[DREAMING_ATTR] === 'true' && rowR.slot.children[1] === dotR)
+  const dotS = { attrs: {}, remove() {} }
+  const rowS = fakeRow({ key: 'c', return: null }, { slotChildren: [dotS] })
+  applyDreamIcons(states, [rowS])
+  applyDreamIcons(filterIconStates(states, false), [rowS])
+  check('#153 关着：已跳过的划线月牙被摘掉', rowS.slot.children.length === 1 && rowS.slot.children[0] === dotS)
+}
+
+// ── #153 管理器端到端（DOM 桩）──────────────────────────────────────────────────
+// 真机上点不了设置页也开不了第二个窗口，这条路径（快照里的开关 → 画不画 / 保存后重拉 /
+// 窗口重新可见重拉 / 并发与卸载时的收尾）只能在这里验证。
+{
+  const ANY_ICON = `[${DREAM_ICON_ATTR}], [${DREAMING_ATTR}], [${SKIPPED_ATTR}]`
+  const isIcon = (el) => MEOW_ICON_ATTRS.some((a) => el.attrs?.[a] === 'true')
+  const makeEl = (tag) => ({
+    tag, attrs: {}, dataset: {}, innerHTML: '', textContent: '', removed: false,
+    setAttribute(k, v) { this.attrs[k] = String(v) },
+    getAttribute(k) { return this.attrs[k] ?? null },
+    remove() {
+      this.removed = true
+      if (this._container) this._container.children = this._container.children.filter((c) => c !== this)
+    },
+  })
+  // 四行：已整理 / 整理中 / 已跳过 / 无状态；每行状态槽里先放一个 dsh 状态点（React 所有）。
+  const mkRow = (id) => Object.assign(fakeRow({ key: id, return: null }, { slotChildren: [{ attrs: {}, remove() {} }] }), { parentElement: null })
+  const rows = [mkRow('s-done'), mkRow('s-run'), mkRow('s-skip'), mkRow('s-plain')]
+  const iconIn = (id) => rows.find((r) => r['__reactFiber$abc123'].key === id).querySelector(ANY_ICON)
+  const dotsKept = () => rows.every((r) => r.slot.children.filter((c) => !isIcon(c)).length === 1)
+
+  // 宿主两个路由的可变快照：每次响应深拷贝一份（模拟真实 JSON）。
+  let dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'] }
+  let skipped = { sessionIds: ['s-skip'] }
+  let routeDown = false
+  let hold = null // { promise }：扣住下一次 dreamed-sessions 响应（并发 / 卸载用例）
+  const fetches = []
+  globalThis.fetch = async (url) => {
+    fetches.push(url)
+    const body = url === '/meow-memory/dreamed-sessions' ? dreamed : url === '/meow-memory/skip-dreams' ? skipped : null
+    if (url === '/meow-memory/dreamed-sessions' && hold !== null) {
+      const h = hold
+      hold = null
+      await h.promise
+    }
+    return { ok: !routeDown && body !== null, json: async () => JSON.parse(JSON.stringify(body)) }
+  }
+  const spans = []
+  const styles = []
+  const docListeners = new Map()
+  let debounce = null
+  let observer = null
+  globalThis.document = {
+    visibilityState: 'visible',
+    createElement: (tag) => { const el = makeEl(tag); (tag === 'span' ? spans : styles).push(el); return el },
+    head: { appendChild: () => {} },
+    body: {},
+    querySelectorAll: (sel) => (sel === SESSION_ROWS_SEL ? rows : spans.filter(isIcon)),
+    addEventListener: (type, fn) => { docListeners.set(type, [...(docListeners.get(type) ?? []), fn]) },
+    removeEventListener: (type, fn) => { docListeners.set(type, (docListeners.get(type) ?? []).filter((f) => f !== fn)) },
+  }
+  globalThis.MutationObserver = class {
+    constructor(cb) { this.cb = cb; observer = this }
+    observe() {}
+    disconnect() { this.disconnected = true }
+  }
+  globalThis.window = {
+    setTimeout: (fn) => { debounce = fn; return 1 },
+    clearTimeout: () => { debounce = null },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  }
+  /** 让管理器内部的 await 跑完（真实宏任务一轮，微任务全部排空）。 */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const dreamedFetches = () => fetches.filter((u) => u === '/meow-memory/dreamed-sessions').length
+  const fireVisibility = () => { for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) fn() }
+
+  const dispose = startDreamIconManager()
+  await settle()
+  check(
+    '#153 挂载：快照没有 showIcons 字段 → 默认三态全画',
+    !!iconIn('s-done')?.attrs[DREAM_ICON_ATTR] && !!iconIn('s-run')?.attrs[DREAMING_ATTR] && !!iconIn('s-skip')?.attrs[SKIPPED_ATTR] && iconIn('s-plain') === null,
+  )
+
+  dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'], showIcons: false }
+  let before = dreamedFetches()
+  notifyDreamIconSettingsChanged()
+  await settle()
+  check(
+    '#153 保存后重拉：关 → 已整理 / 已跳过摘掉，整理中保留',
+    dreamedFetches() > before && iconIn('s-done') === null && iconIn('s-skip') === null && !!iconIn('s-run')?.attrs[DREAMING_ATTR],
+  )
+  check('#153 摘图标不动 dsh 状态点', dotsKept())
+
+  // React 重渲染把槽位恢复成只剩状态点 → observer 防抖重放：关着时不会把已整理月牙补回来。
+  for (const r of rows) r.slot.children = r.slot.children.filter((c) => !isIcon(c))
+  observer.cb([])
+  check('#153 observer 变动 → 排了一次防抖重放', typeof debounce === 'function')
+  debounce()
+  check('#153 关着时 DOM 兜底重放：已整理 / 已跳过不补回，整理中的自愈补回', iconIn('s-done') === null && iconIn('s-skip') === null && !!iconIn('s-run')?.attrs[DREAMING_ATTR])
+
+  dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'], showIcons: true }
+  notifyDreamIconSettingsChanged()
+  await settle()
+  check('#153 保存后重拉：开 → 三态全部回来', !!iconIn('s-done')?.attrs[DREAM_ICON_ATTR] && !!iconIn('s-skip')?.attrs[SKIPPED_ATTR] && !!iconIn('s-run')?.attrs[DREAMING_ATTR])
+
+  dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'], showIcons: false }
+  check('#153 监听了窗口可见性变化', (docListeners.get('visibilitychange') ?? []).length === 1)
+  globalThis.document.visibilityState = 'hidden'
+  before = dreamedFetches()
+  fireVisibility()
+  check('#153 窗口不可见时不重拉', dreamedFetches() === before)
+  globalThis.document.visibilityState = 'visible'
+  fireVisibility()
+  await settle()
+  check('#153 窗口重新可见 → 重拉对账（别的窗口里改的设置跟上来）', dreamedFetches() > before && iconIn('s-done') === null && !!iconIn('s-run')?.attrs[DREAMING_ATTR])
+
+  routeDown = true
+  notifyDreamIconSettingsChanged()
+  await settle()
+  check('#153 重拉失败保持现状（不闪、不抛）', iconIn('s-done') === null && !!iconIn('s-run')?.attrs[DREAMING_ATTR] && dotsKept())
+  routeDown = false
+
+  // 并发对账：先发的那轮响应晚到，不能盖掉后发那轮的结果（连续切换开关的场景）。
+  let release
+  hold = { promise: new Promise((resolve) => { release = resolve }) }
+  dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'], showIcons: false }
+  notifyDreamIconSettingsChanged() // 先发：响应被扣住，带的是旧值
+  dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'], showIcons: true }
+  notifyDreamIconSettingsChanged() // 后发：先到
+  await settle()
+  check('#153 后发的一轮先落地（开）', !!iconIn('s-done')?.attrs[DREAM_ICON_ATTR])
+  release()
+  await settle()
+  check('#153 先发的一轮晚到被作废，不把旧值盖回来', !!iconIn('s-done')?.attrs[DREAM_ICON_ATTR] && !!iconIn('s-skip')?.attrs[SKIPPED_ATTR])
+
+  // 卸载：在途的一轮回来后不得再重放（热重载时不与新管理器抢 DOM）；通知变空操作。
+  before = dreamedFetches()
+  hold = { promise: new Promise((resolve) => { release = resolve }) }
+  dreamed = { sessionIds: ['s-done'], dreamingIds: ['s-run'], showIcons: false }
+  fireVisibility()
+  dispose()
+  release()
+  await settle()
+  check('#153 卸载：observer 断开、样式移除、已画图标清掉', observer.disconnected === true && styles.every((s) => s.removed) && rows.every((r) => r.querySelector(ANY_ICON) === null))
+  check('#153 卸载：可见性监听摘除', (docListeners.get('visibilitychange') ?? []).length === 0)
+  notifyDreamIconSettingsChanged()
+  await settle()
+  check('#153 卸载后通知是空操作、在途的一轮回来不再重放', dreamedFetches() === before + 1 && rows.every((r) => r.querySelector(ANY_ICON) === null))
+
+  // 热重载：旧管理器卸载后再启动一个，照常对账。
+  const disposeAgain = startDreamIconManager()
+  await settle()
+  check('#153 重新启动后照常对账（热重载）', iconIn('s-done') === null && !!iconIn('s-run')?.attrs[DREAMING_ATTR])
+  disposeAgain()
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

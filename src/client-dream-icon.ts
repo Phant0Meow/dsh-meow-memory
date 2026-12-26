@@ -12,8 +12,8 @@
  *
  * 数据（2026-09-05 连接池修复：SSE 长连接 → 共享 60s 轮询 diff）：
  * - 挂载时 GET /meow-memory/dreamed-sessions 全量对账一次
- *   （{ sessionIds: 已整理, dreamingIds: 进行中 }）+ GET /meow-memory/skip-dreams
- *   （{ sessionIds: 已跳过 }，v0.18.0 起；
+ *   （{ sessionIds: 已整理, dreamingIds: 进行中, showIcons: 月牙显示开关（#153）}）+ GET
+ *   /meow-memory/skip-dreams（{ sessionIds: 已跳过 }，v0.18.0 起；
  * - 增量经 subscribeDreamEvents（client-dream-events.ts 全页共享轮询）：dream
  *   开始推 state:'dreaming'、dream 完成推 state:'dreamed'、会话有新活动推
  *   state:'active'（去月亮）、跳过状态翻转推 'skip'/'unskip'。
@@ -21,6 +21,12 @@
  * 三态优先级（v0.18.0）：呼吸灯 dreaming > 跳过 skipped > 已整理 dreamed——
  * 进行中的 dream 不打断是既有语义，所以呼吸灯最优先；跳过的会话显示灰调
  * 「月牙+斜杠」（macOS 勿扰同款：斜杠穿过月牙并留缝），取消跳过后自动回落。
+ *
+ * 显示开关（v0.38.0，#153）：设置 dream.showIcons 随 dreamed-sessions 快照一起下发
+ * （host 侧 resolveShowIcons）——开=三态全画（默认）；关=只画「整理中」的呼吸灯，已整理 /
+ * 已跳过不画。只管画不画：整理、跳过、记忆功能与图标无关，照常运行。设置页保存成功后
+ * 调 notifyDreamIconSettingsChanged() 重拉快照，保存即生效、无需重载插件；别的窗口里改
+ * 的设置没有广播，靠窗口重新可见时的一次重拉兜底。
  *
  * 行定位（零 dsh 改动）：dsh 会话行 DOM 没有 data-id 属性，但 React 18 在每个
  * 渲染元素上挂内部 fiber 引用（__reactFiber$ 前缀属性，DevTools 同款机制，
@@ -163,6 +169,43 @@ export function mergeIconStates(
 }
 
 /**
+ * 按「显示月牙」设置裁剪状态表（#153，纯函数便于测试）：开着=原样返回；关着=只留
+ * 整理中的呼吸灯（进行中的整理是实时状态，两种模式下都画），已整理 / 已跳过不画。
+ * 只裁剪展示，不碰 dreamStates / skippedIds 两张数据表——开关翻回来时原样恢复。
+ */
+export function filterIconStates(
+  states: ReadonlyMap<string, DreamIconState>,
+  showIcons: boolean,
+): ReadonlyMap<string, DreamIconState> {
+  if (showIcons) return states
+  const visible = new Map<string, DreamIconState>()
+  for (const [id, state] of states) {
+    if (state === 'dreaming') visible.set(id, state)
+  }
+  return visible
+}
+
+/** dreamed-sessions 快照里的显示开关：只有显式的 false 才算关（字段缺席 / 形状不对=显示，即默认态）。 */
+export function showIconsOf(data: unknown): boolean {
+  return (data as { showIcons?: unknown } | null | undefined)?.showIcons !== false
+}
+
+/** 在跑的管理器登记的「设置已保存」回调（见 notifyDreamIconSettingsChanged）；同一时刻至多一个。 */
+let settingsSavedListener: (() => void) | null = null
+
+/**
+ * #153：设置页成功保存 `dream.showIcons` 后调用——在跑的图标管理器重拉一次快照，开关
+ * 立即生效（不必重载插件）。没有管理器在跑时是空操作；重拉出错只吞掉，不影响保存。
+ */
+export function notifyDreamIconSettingsChanged(): void {
+  try {
+    settingsSavedListener?.()
+  } catch {
+    /* 重拉失败不影响保存 */
+  }
+}
+
+/**
  * 重放一轮图标：扫描全部会话行，对照状态表放置/更新/移除小月牙。
  * 幂等：状态一致时不动元素；插入/移除动作触发 MutationObserver → 防抖重扫 → 已一致跳过，
  * 无自循环（client-fold 同款模式）。
@@ -238,66 +281,82 @@ export function mutationsTouchSessionList(
 
 /**
  * 启动会话列表 dream 图标管理器：注入常驻 CSS + 全量对账 + SSE 增量 + DOM 兜底重放。
+ * 月牙显示开关（#153）随快照到达：关着时只画「整理中」，设置页保存后经
+ * notifyDreamIconSettingsChanged 重拉即生效。
  * @returns 清理函数（插件卸载时调用：断开连接、移除 observer 与已注入图标）。
  */
 export function startDreamIconManager(): () => void {
-  const dreamStates = new Map<string, 'dreamed' | 'dreaming'>()
-  const skippedIds = new Set<string>()
+  // 两张数据表都整体替换（refresh 末尾一步换入，中途不出现「空表」——await 期间被
+  // dream 事件 / DOM 兜底触发的重放不会把在显示的图标闪掉）；事件回调读的是变量
+  // 本身，换表后自然读到新表。
+  let dreamStates = new Map<string, 'dreamed' | 'dreaming'>()
+  let skippedIds = new Set<string>()
+  /** #153：月牙显示开关的现值，随快照更新；拿到第一个快照之前按默认（显示）。 */
+  let showIcons = true
+  /** 对账轮次：await 期间又发起了新一轮（连续切换开关 / 反复切回窗口）时，旧轮作废。 */
+  let refreshSeq = 0
+  let disposed = false
   let timer = 0
   let listRoot: HTMLElement | null = null
 
-  /** 合并两路状态后重放一轮图标；顺带记下会话列表根（observer 的相关性过滤用）。 */
+  /** 合并两路状态、按显示开关裁剪后重放一轮图标；顺带记下会话列表根（observer 的相关性过滤用）。 */
   const replay = (): void => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(SESSION_ROWS_SEL))
     listRoot = sessionListRootOf(rows)
-    applyDreamIcons(mergeIconStates(dreamStates, skippedIds), rows)
+    applyDreamIcons(filterIconStates(mergeIconStates(dreamStates, skippedIds), showIcons), rows)
   }
 
-  /** 拉跳过集合快照（路由不可用时静默保持现状）。 */
-  const refreshSkips = async (): Promise<void> => {
+  /** 拉跳过集合快照（路由不可用时返回 null：保持现状）。 */
+  const fetchSkips = async (): Promise<Set<string> | null> => {
     try {
       const response = await fetch('/meow-memory/skip-dreams', { cache: 'no-store' })
-      if (!response.ok) return
+      if (!response.ok) return null
       const data = await response.json() as { sessionIds?: unknown; scopes?: unknown }
-      skippedIds.clear()
+      const next = new Set<string>()
       if (Array.isArray(data.scopes)) {
         // v0.30.0 门控明细：图标只关心整理档（用户拍板：划线月 ⟺ 跳过整理）
         for (const sc of data.scopes as Array<{ sessionId?: unknown; dream?: unknown }>) {
           if (typeof sc.sessionId !== 'string') continue
-          if (sc.dream === true) skippedIds.add(sc.sessionId)
+          if (sc.dream === true) next.add(sc.sessionId)
         }
       } else if (Array.isArray(data.sessionIds)) {
         for (const id of data.sessionIds) {
-          if (typeof id === 'string') skippedIds.add(id)
+          if (typeof id === 'string') next.add(id)
         }
       }
+      return next
     } catch {
-      // 路由不可用（旧版本 host）：静默降级，无跳过图标不报错。
+      return null // 路由不可用（旧版本 host）：静默降级，无跳过图标不报错。
     }
   }
 
-  /** 全量对账（挂载/重连时各一次）：拉 dreamed-sessions + skip-dreams 快照并重放。 */
+  /** 全量对账（挂载 / 设置保存 / 窗口重新可见时）：拉 dreamed-sessions + skip-dreams 快照并重放。 */
   const refresh = async (): Promise<void> => {
+    const seq = ++refreshSeq
     try {
       const response = await fetch('/meow-memory/dreamed-sessions', { cache: 'no-store' })
       if (!response.ok) return
-      const data = await response.json() as { sessionIds?: unknown; dreamingIds?: unknown }
-      dreamStates.clear()
+      const data = await response.json() as { sessionIds?: unknown; dreamingIds?: unknown; showIcons?: unknown }
+      const nextStates = new Map<string, 'dreamed' | 'dreaming'>()
       if (Array.isArray(data.sessionIds)) {
         for (const id of data.sessionIds) {
-          if (typeof id === 'string') dreamStates.set(id, 'dreamed')
+          if (typeof id === 'string') nextStates.set(id, 'dreamed')
         }
       }
       if (Array.isArray(data.dreamingIds)) {
         for (const id of data.dreamingIds) {
-          if (typeof id === 'string') dreamStates.set(id, 'dreaming')
+          if (typeof id === 'string') nextStates.set(id, 'dreaming')
         }
       }
+      const nextSkips = await fetchSkips()
+      if (disposed || seq !== refreshSeq) return // 已卸载 / 已有更新的一轮：本轮结果不落地
+      dreamStates = nextStates
+      if (nextSkips !== null) skippedIds = nextSkips
+      showIcons = showIconsOf(data)
+      replay()
     } catch {
       // 路由不可用（webServer 缺失/旧版本）：静默降级，无图标不报错。
     }
-    await refreshSkips()
-    replay()
   }
 
   // 增量订阅（共享 60s 轮询 diff，替代原每页一条的 EventSource——连接池饥饿
@@ -337,13 +396,27 @@ export function startDreamIconManager(): () => void {
   })
   observer.observe(document.body, { childList: true, subtree: true })
 
+  // #153：设置在别的窗口里改过、或上一次重拉没成——切回本窗口时重拉一次对账。同一窗口
+  // 里改设置走 notifyDreamIconSettingsChanged；跨窗口没有广播，靠这里兜底。
+  const onVisible = (): void => {
+    if (document.visibilityState === 'visible') void refresh()
+  }
+  document.addEventListener('visibilitychange', onVisible)
+  const onSettingsSaved = (): void => {
+    void refresh()
+  }
+  settingsSavedListener = onSettingsSaved
+
   void refresh()
 
   return () => {
+    disposed = true // 在途的 refresh 回来后不再重放（热重载时不与新管理器抢 DOM）
     observer.disconnect()
     window.clearTimeout(timer)
     unsubscribeDreamEvents()
     style.remove()
+    document.removeEventListener('visibilitychange', onVisible)
+    if (settingsSavedListener === onSettingsSaved) settingsSavedListener = null
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${DREAM_ICON_ATTR}], [${DREAMING_ATTR}], [${SKIPPED_ATTR}]`))) el.remove()
   }
 }

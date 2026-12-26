@@ -19,7 +19,7 @@ Version and dsh compatibility: see [CHANGELOG.md](CHANGELOG.md)
 - **Per-window dream**: a window becomes dream-eligible once idle ≥ 3 hours, and its own main agent consolidates in rounds (atomic memories / topic / project summary); **peak-hour suppression** (09:00–12:00 and 14:00–18:00 in the configured `timeZone`, default Asia/Shanghai — the API's peak-tariff hours) prevents triggering. Typing `/dream` consolidates immediately on demand.
 - **Reflection**: after ≥7 consecutive tool steps within one task the plugin asks the model whether anything since the last consolidation is worth remembering. A turn whose last tool is a `memory_*` tool counts as already consolidated (no re-reflection).
 - **External memory trust gate**: a workspace-carried `.dsh-meow` that was not created on this machine (e.g. a cloned external repo) is paused by default — one notice on the first round, then the workspace row's "…" menu re-enables it instantly; libraries created locally and workspaces opened before the upgrade are trusted automatically, so normal use never notices.
-- **Client UI**: injected text collapses into a slim bar, reflection/dream turns collapse into one expandable card, the session list shows dream state icons (🌙 consolidated / breathing moon in progress / muted-gray slashed moon skipped), and the session row "…" menu offers a "Memory participation" submenu to switch auto-injection / auto-consolidation across four modes.
+- **Client UI**: injected text collapses into a slim bar, reflection/dream turns collapse into one expandable card, the session list shows dream state icons (🌙 consolidated / breathing moon in progress / muted-gray slashed moon skipped; the consolidated and skipped moons can be turned off in the settings, leaving only the in-progress one), and the session row "…" menu offers a "Memory participation" submenu to switch auto-injection / auto-consolidation across four modes.
 - **No separately installed runtime dependencies**: `node:sqlite` + an esbuild bundle (`lib/index.js`); the DSH Host resolves the `schemastery` and `dsh-llm` peers. No native modules.
 
 ## 📦 Install
@@ -87,7 +87,7 @@ The plugin never hardcodes a version: it probes host capabilities at runtime, so
 
 ## ⚙️ Configuration
 
-All fields are optional (profile patch or `cordis.patch.yml`). **You don't have to hand-edit files**: the DSH settings page has a dedicated "喵记忆" tab for this plugin (peer of General/Models/Plugins) where every option below is editable in place, saved per-field with one-click restore-to-default (restoring means the plugin's built-in factory default, not the patch baseline); reload/restart the meow-memory plugin after saving for changes to take effect.
+All fields are optional (profile patch or `cordis.patch.yml`). **You don't have to hand-edit files**: the DSH settings page has a dedicated "喵记忆" tab for this plugin (peer of General/Models/Plugins) where every option below is editable in place, saved per-field with one-click restore-to-default (restoring means the plugin's built-in factory default, not the patch baseline); reload/restart the meow-memory plugin after saving for changes to take effect (exception: `dream.showIcons` only controls the session-list moon icons and takes effect on save).
 
 ```yaml
 - id: meow-memory

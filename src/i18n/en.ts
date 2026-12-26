@@ -137,6 +137,8 @@ export const en: Record<UiKey, string> = {
   'settings.field.dream.timeZone.hint': 'Peak windows are computed in this fixed timezone (independent of the system clock)',
   'settings.field.dream.rulesReviewDays.label': 'Rules anti-churn days',
   'settings.field.dream.rulesReviewDays.hint': 'Stable rules whose content has not changed for more than this many days skip dream round 1; 0 = no filter',
+  'settings.field.dream.showIcons.label': 'Show moon icons in the session list',
+  'settings.field.dream.showIcons.hint': 'On = the dreamed, dreaming and skipped moons are all shown; off = hides the dreamed and skipped moons, and only the breathing moon shows while a dream runs. Display only; takes effect on save',
   'settings.field.promptLang.label': 'Prompt and retrieval language',
   'settings.field.promptLang.hint':
     "Empty = zh by default (sessions that never configured it get a one-time first-run guide); 'en' = built-in English pack. The UI language is unrelated — that follows the DSH language setting. The language must match the one you speak, or keyword hit rates drop",

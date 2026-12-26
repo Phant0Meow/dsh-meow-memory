@@ -2,7 +2,8 @@
  * settings-page 测试：设置页的 i18n 接线（标签与字段文案跟随 DSH 语言设置）。
  *
  * 用 React 桩 + DOM 桩渲染一次真实组件树（createElement 形式，无需 JSX），覆盖：
- * 字段表键完整性、标签随语言重注册、页面文案随语言切换、错误文案本地化。
+ * 字段表键完整性、标签随语言重注册、页面文案随语言切换、错误文案本地化；
+ * #153 月牙显示开关的字段渲染与「保存成功 → 通知图标管理器重拉」这条热生效链。
  * 运行：node tests/settings-page.mjs
  */
 import { build } from 'esbuild'
@@ -27,6 +28,8 @@ writeFileSync(
   [
     "export { applySettingsPage, MemorySettingsSection, parseSuppressWindows, serializeSuppressWindows } from '../src/settings-page.ts'",
     "export { setUiLocaleForTest, getUiLocale, t } from '../src/i18n/index.js'",
+    // #153：与 settings-page 同一个 bundle 图（页面保存后要通知到同一个模块实例的管理器）。
+    "export { startDreamIconManager } from '../src/client-dream-icon.ts'",
   ].join('\n'),
   'utf8',
 )
@@ -444,6 +447,177 @@ settings.setUiLocaleForTest('zh')
   check('#132 effort=high 显示已覆盖', badgesOv.some((b) => badgeText(b) === '已覆盖'), `badges=${JSON.stringify(badgesOv.map(badgeText))}`)
   const resetBtns = collectClass(treeO, 'meowmm_set_reset')
   check('#132 已覆盖时恢复默认按钮出现', resetBtns.length >= 1, String(resetBtns.length))
+}
+
+console.log('=== 7. 月牙显示开关（#153）：字段渲染 + 保存即热生效 ===')
+settings.setUiLocaleForTest('zh')
+/** 渲染辅助：value / user 按 snapshot 原样给（mode 可指定，默认可写的 host 模式）。 */
+const render153 = (value, user = {}, mode = 'user') => settings.MemorySettingsSection({
+  scope: { subscribe: () => () => {}, getSnapshot: () => ({ status: 'ready', value, user, base: {}, writable: true, mode }), set: async () => {}, unset: async () => {} },
+})
+/** 收集树里满足谓词的节点（createElement 桩的树：props.children + children 都要下）。 */
+function collect153(node, pred, out = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const n of node) collect153(n, pred, out)
+    return out
+  }
+  if (pred(node)) out.push(node)
+  collect153(node.props?.children ?? [], pred, out)
+  collect153(node.children ?? [], pred, out)
+  return out
+}
+/** showIcons 那一行（key=showIcons 的 meowmm_set_row）与其中的 checkbox。 */
+const row153 = (tree) => collect153(tree, (n) => n.type === 'div' && n.props?.key === 'showIcons' && n.props?.className === 'meowmm_set_row')[0]
+const box153 = (tree) => collect153(row153(tree), (n) => n.type === 'input' && n.props?.type === 'checkbox')[0]
+
+// 7.1 字段渲染：在 dream 分组卡片里、三语文案、勾选态与徽标跟随已保存值。
+{
+  const on = render153({ enabled: true, dream: { enabled: true, showIcons: true } })
+  const dreamCard = collect153(on, (n) => n.type === 'div' && n.props?.className === 'meowmm_set_card' && texts(n).includes('空闲整理（dream）'))[0]
+  check('#153 开关行在 dream 分组卡片里、默认勾选', !!dreamCard && collect153(dreamCard, (n) => n === row153(on)).length === 1 && box153(on)?.props.checked === true)
+  const textsOn = texts(row153(on))
+  check('#153 zh 文案：标签 + 说明（关=只留整理中、保存即生效）', textsOn.includes('会话列表显示月牙图标') && textsOn.some((s) => s.includes('隐藏已整理和已跳过')) && textsOn.some((s) => s.includes('保存后立即生效')))
+  check('#153 出厂值显示「默认」徽标、无恢复默认按钮', textsOn.includes('默认') && !textsOn.includes('已覆盖') && collect153(row153(on), (n) => n.type === 'button').length === 0)
+
+  const off = render153({ enabled: true, dream: { enabled: true, showIcons: false } }, { dream: { showIcons: false } })
+  check('#153 关着：复选框不勾、徽标「已覆盖」、出现恢复默认按钮', box153(off)?.props.checked === false && texts(row153(off)).includes('已覆盖') && collect153(row153(off), (n) => n.type === 'button').length === 1)
+
+  settings.setUiLocaleForTest('en')
+  const textsEn = texts(row153(render153({ enabled: true, dream: { showIcons: true } })))
+  check('#153 en 文案', textsEn.includes('Show moon icons in the session list') && textsEn.some((s) => s.includes('takes effect on save')))
+  settings.setUiLocaleForTest('pt-br')
+  const textsPt = texts(row153(render153({ enabled: true, dream: { showIcons: true } })))
+  check('#153 pt-br 文案', textsPt.includes('Mostrar ícones de lua na lista de sessões') && textsPt.some((s) => s.includes('aplica ao salvar')))
+  settings.setUiLocaleForTest('zh')
+}
+
+// 7.2 热生效链：勾选 → 写入 dream.showIcons → 保存成功 → 通知图标管理器重拉快照 → 月牙增减。
+// 真机上点不了设置页，这条链只能在这里验证；图标管理器用与 client-dream-icon 测试同款的 DOM 桩。
+{
+  const dot = { attrs: {}, remove() {} } // 槽位里 dsh 自己的状态点（React 所有）
+  const isIcon = (c) => ['data-meow-dreamed', 'data-meow-dreaming', 'data-meow-skip-dream'].some((a) => c.attrs?.[a] === 'true')
+  const slot = {
+    children: [dot],
+    get firstChild() { return this.children[0] ?? null },
+    querySelector(sel) { return this.children.find((c) => isIcon(c) && ['data-meow-dreamed', 'data-meow-dreaming', 'data-meow-skip-dream'].some((a) => sel.includes(a))) ?? null },
+    insertBefore(node, ref) {
+      const at = ref === null ? this.children.length : this.children.indexOf(ref)
+      node._container = slot
+      node.remove = () => { slot.children = slot.children.filter((c) => c !== node) }
+      this.children.splice(at < 0 ? this.children.length : at, 0, node)
+    },
+  }
+  const row = {
+    firstChild: null, children: [], slot, parentElement: null,
+    __reactFiber$zz: { key: 'sess-1', return: null },
+    querySelector: (sel) => (sel === '[class$="_slot"]' ? slot : slot.querySelector(sel)),
+  }
+  const hasMoon = () => slot.children.length === 2
+  // 「服务端」：设置写入落到 server，快照路由从 server 读——对应 host 侧每次请求现解析。
+  const server = { showIcons: true }
+  const fetches = []
+  globalThis.fetch = async (url) => {
+    fetches.push(url)
+    const body = url === '/meow-memory/dreamed-sessions'
+      ? { sessionIds: ['sess-1'], dreamingIds: [], showIcons: server.showIcons }
+      : url === '/meow-memory/skip-dreams' ? { sessionIds: [] } : null
+    return { ok: body !== null, json: async () => body }
+  }
+  globalThis.document = {
+    visibilityState: 'visible',
+    createElement: () => ({
+      attrs: {}, dataset: {}, innerHTML: '', textContent: '',
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] ?? null },
+      remove() { if (this._container) this._container.children = this._container.children.filter((c) => c !== this) },
+    }),
+    head: { appendChild: () => {} },
+    body: {},
+    querySelectorAll: (sel) => (sel.includes('_sessionRow') ? [row] : slot.children.filter((c) => c !== dot)),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  globalThis.MutationObserver = class { observe() {} disconnect() {} }
+  globalThis.window = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id), setInterval: () => 1, clearInterval: () => {} }
+  /** 可写 scope 桩：set 落到 user 层并同步到「服务端」；rejectWrites=写入抛错，dropWrites=静默未落地。 */
+  const makeScope = ({ user: user0 = {}, mode = 'host', rejectWrites = false, dropWrites = false } = {}) => {
+    let user = structuredClone(user0)
+    return {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ status: 'ready', value: { enabled: true, dream: { enabled: true, showIcons: user.dream?.showIcons ?? true } }, user, base: {}, writable: true, mode }),
+      set: async (key, value) => {
+        if (rejectWrites) throw new Error('rejected by host')
+        if (!dropWrites) {
+          user = { ...user, [key]: value }
+          if (key === 'dream' && typeof value.showIcons === 'boolean') server.showIcons = value.showIcons
+        }
+        return true
+      },
+      unset: async () => true,
+    }
+  }
+  const snapFetches = () => fetches.filter((u) => u === '/meow-memory/dreamed-sessions').length
+
+  const disposeIcons = settings.startDreamIconManager()
+  await sleep(10)
+  check('hot: 管理器挂载后画了已整理月牙（默认显示），状态点保留', hasMoon() && slot.children[1] === dot)
+
+  const scope = makeScope()
+  const page = settings.MemorySettingsSection({ scope })
+  let before = snapFetches()
+  await box153(page).props.onChange({ target: { checked: false } })
+  await sleep(10)
+  check('hot: 取消勾选 → 只写 dream.showIcons=false（不带出别的子键）', JSON.stringify(scope.getSnapshot().user.dream) === JSON.stringify({ showIcons: false }))
+  check('hot: 保存成功后图标管理器重拉了快照', snapFetches() === before + 1)
+  check('hot: 月牙随之消失，状态点不动', !hasMoon() && slot.children[0] === dot)
+
+  const page2 = settings.MemorySettingsSection({ scope })
+  check('hot: 关着时重新渲染，复选框反映已保存值', box153(page2)?.props.checked === false)
+  before = snapFetches()
+  await box153(page2).props.onChange({ target: { checked: true } })
+  await sleep(10)
+  check('hot: 重新勾选 → 重拉、月牙回来', snapFetches() === before + 1 && hasMoon())
+
+  // 改别的字段不触发重拉（只登记了 showIcons 一个例外）。
+  const rowEnabled = collect153(page2, (n) => n.type === 'div' && n.props?.className === 'meowmm_set_row' && texts(n).includes('空闲整理开关'))[0]
+  const boxEnabled = collect153(rowEnabled, (n) => n.type === 'input' && n.props?.type === 'checkbox')[0]
+  before = fetches.length
+  await boxEnabled.props.onChange({ target: { checked: false } })
+  await sleep(10)
+  check('hot: 改别的字段（dream.enabled）不触发图标重拉', fetches.length === before && hasMoon())
+
+  // 恢复默认（关着时才有按钮）：写回出厂值 true，同样重拉。
+  disposeIcons()
+  server.showIcons = false
+  const disposeOff = settings.startDreamIconManager()
+  await sleep(10)
+  check('hot: 关着时启动不画常驻月牙', !hasMoon())
+  const scopeReset = makeScope({ user: { dream: { showIcons: false } } })
+  const pageReset = settings.MemorySettingsSection({ scope: scopeReset })
+  const resetBtn = collect153(row153(pageReset), (n) => n.type === 'button')[0]
+  before = snapFetches()
+  await resetBtn.props.onClick()
+  await sleep(10)
+  check('hot: 恢复默认 → 写回 true、重拉、月牙回来', scopeReset.getSnapshot().user.dream?.showIcons === true && snapFetches() === before + 1 && hasMoon())
+
+  // 保存没成（写入抛错 / 静默未落地 / 只读镜像）：不重拉，图标保持现状。
+  const pageRejected = settings.MemorySettingsSection({ scope: makeScope({ rejectWrites: true }) })
+  before = snapFetches()
+  await box153(pageRejected).props.onChange({ target: { checked: false } })
+  await sleep(10)
+  check('hot: 写入抛错 → 不重拉', snapFetches() === before && hasMoon())
+  const pageDropped = settings.MemorySettingsSection({ scope: makeScope({ dropWrites: true }) })
+  before = snapFetches()
+  await box153(pageDropped).props.onChange({ target: { checked: false } })
+  await sleep(10)
+  check('hot: 写入静默未落地 → 不重拉', snapFetches() === before && hasMoon())
+  const pageMirror = settings.MemorySettingsSection({ scope: makeScope({ mode: 'memory' }) })
+  before = snapFetches()
+  await box153(pageMirror).props.onChange({ target: { checked: false } })
+  await sleep(10)
+  check('hot: 只读镜像连接 → 不重拉', snapFetches() === before && hasMoon())
+  disposeOff()
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

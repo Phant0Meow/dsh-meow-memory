@@ -3517,6 +3517,43 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
   check('factory default: 未知 sub/key → undefined', factoryDefaultOf({ key: 'nope', sub: 'dream' }) === undefined && factoryDefaultOf({ key: 'enabled', sub: 'nope' }) === undefined)
 }
 
+// ── #153：会话列表月牙显示开关 dream.showIcons——默认 / 校验 / 路由现算 / 热键 ──
+{
+  const { resolveShowIcons } = await import('./lib/index.js')
+  const bad = (v) => {
+    try { validateConfigUserLayer(v); return false } catch { return true }
+  }
+  check('#153 出厂默认：dream.showIcons=true（「恢复默认」写回的也是它）', CONFIG_DEFAULTS.dream.showIcons === true && factoryDefaultOf({ key: 'showIcons', sub: 'dream' }) === true)
+  check('#153 设置页校验：布尔通过、非布尔拒写', !bad({ dream: { showIcons: false } }) && bad({ dream: { showIcons: 'no' } }) && bad({ dream: { showIcons: 0 } }))
+  // 路由现算（resolveShowIcons）：patch 层 ⊕ user 层，每次调用都读最新源、不缓存。
+  let user = undefined
+  const noFallback = () => { throw new Error('不该回落') }
+  check('#153 路由现算：没有 user 层 → 默认显示', resolveShowIcons({}, () => user, noFallback) === true)
+  user = { dream: { showIcons: false } }
+  check('#153 路由现算：设置页写入后立刻读到新值（不缓存）', resolveShowIcons({}, () => user, noFallback) === false)
+  check('#153 路由现算：patch 层写死的值也算、user 层盖过它', resolveShowIcons({ dream: { showIcons: false } }, () => undefined, noFallback) === false && resolveShowIcons({ dream: { showIcons: false } }, () => ({ dream: { showIcons: true } }), noFallback) === true)
+  user = { dream: { showIcons: 'false' } } // 手编 YAML 写成字符串
+  check('#153 路由现算：只有显式 false 才关', resolveShowIcons({}, () => user, noFallback) === true)
+  check('#153 路由现算：源读取抛错 → 回落兜底值，不抛', (() => {
+    let fell = false
+    const v = resolveShowIcons({}, () => { throw new Error('boom') }, () => { fell = true; return false })
+    return fell && v === false
+  })())
+  // 为什么路由不用主活读取器：它有节流窗口，保存后立刻回拉拿到的是旧值。
+  let ref = { dream: { showIcons: true } }
+  const throttled = liveConfigReader({}, () => ref, 250)
+  const firstRead = throttled().dream.showIcons
+  ref = { dream: { showIcons: false } }
+  check('#153 节流读取器在窗口内回旧值（所以路由不用它）', firstRead === true && throttled().dream.showIcons === true)
+  // showIcons 在热键表里：resolved.dream.showIcons（路由的兜底值来源）随设置更新。
+  const box = { current: undefined }
+  const read = liveConfigReader({}, () => box.current, 0)
+  const live = applyLiveConfig(structuredClone(read()), read)
+  check('#153 兜底值：缺省=true', live.dream.showIcons === true)
+  box.current = { dream: { showIcons: false } }
+  check('#153 兜底值：随设置更新', live.dream.showIcons === false)
+}
+
 // 反思永远 steer（v0.24 拍板：独立执行移除，配置了 model 也不 fork）
 {
   const calls = []

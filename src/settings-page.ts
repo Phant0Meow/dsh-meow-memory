@@ -14,12 +14,14 @@
  *   （value/base/user 三层），本插件 Config 照常声明，数据源两版同源。
  *
  * 生效语义（诚实版）：meow-memory 的 config 在 apply 时解析，保存写入 settings.yaml
- * 的 user 层后需热重载/重启插件生效——页面顶栏明示，不做静默假生效。
+ * 的 user 层后需热重载/重启插件生效——页面顶栏明示，不做静默假生效。例外只有纯客户端
+ * 呈现的字段，登记在 afterSaved（#153 月牙显示开关：保存即生效）。
  * 层级：patch config（cordis.patch.yml）=装配基线；标签页 user 层字段级覆盖；
  * dream/delegate 子对象浅合并（只改一个子字段不丢其余键）。
  */
 
 import * as React from 'react'
+import { notifyDreamIconSettingsChanged } from './client-dream-icon.js'
 import { factoryDefaultOf } from './defaults.js'
 import { getUiLocale, onUiLocaleChange, t, UI_KEYS, type UiKey } from './i18n/index.js'
 
@@ -127,6 +129,8 @@ const FIELDS: GroupSpec[] = [
       { key: 'checkMinutes', sub: 'dream', label: 'settings.field.dream.checkMinutes.label', type: 'num' },
       { key: 'timeZone', sub: 'dream', label: 'settings.field.dream.timeZone.label', type: 'str', hint: 'settings.field.dream.timeZone.hint' },
       { key: 'rulesReviewDays', sub: 'dream', label: 'settings.field.dream.rulesReviewDays.label', type: 'num', hint: 'settings.field.dream.rulesReviewDays.hint' },
+      // #153：会话列表月牙的显示开关——纯客户端呈现，保存即生效（见 afterSaved），不走「重载插件」。
+      { key: 'showIcons', sub: 'dream', label: 'settings.field.dream.showIcons.label', type: 'bool', hint: 'settings.field.dream.showIcons.hint' },
     ],
   },
   {
@@ -208,6 +212,14 @@ function jsonEqual(a: unknown, b: unknown): boolean {
   const kb = Object.keys(b as Record<string, unknown>)
   return ka.length === kb.length
     && ka.every((k) => k in (b as Record<string, unknown>) && jsonEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
+/**
+ * 保存成功后的字段级联动。本页绝大多数字段在 host 侧 apply 时才解析（需重载插件），
+ * 这里只登记例外：月牙显示开关（#153）是纯客户端呈现——通知图标管理器重拉快照即生效。
+ */
+function afterSaved(spec: FieldSpec): void {
+  if (spec.sub === 'dream' && spec.key === 'showIcons') notifyDreamIconSettingsChanged()
 }
 
 // ── 页面 ────────────────────────────────────────────────────────────────────
@@ -304,12 +316,14 @@ export function MemorySettingsSection(props: { scope: any }): any {
     }
     if (landed()) {
       flashSaved()
+      afterSaved(spec)
       return true
     }
     // 写入被后续写排队 supersede 时镜像尚未 publish，给一点追赶时间再复查。
     await new Promise((resolve) => window.setTimeout(resolve, 300))
     if (landed()) {
       flashSaved()
+      afterSaved(spec)
       return true
     }
     // 失败：清草稿真正回落到服务器值（镜像已被 client recover 重载），
@@ -373,6 +387,7 @@ export function MemorySettingsSection(props: { scope: any }): any {
       if (!landed()) await new Promise((resolve) => window.setTimeout(resolve, 300))
       if (landed()) {
         flashSaved()
+        afterSaved(spec)
       } else {
         setError(t('settings.resetNotApplied'))
       }

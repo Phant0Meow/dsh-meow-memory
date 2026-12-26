@@ -282,6 +282,10 @@ const config = z.object({
       timeZone: z.string().default('Asia/Shanghai'),
       /** rules 防 churn（测评 2026-08-25）：内容超该天数没改过的稳定准则不进 dream 第 1 轮清单；0=不过滤。 */
       rulesReviewDays: z.number().min(0).default(DEFAULT_RULES_REVIEW_DAYS),
+      /** #153：会话列表的月牙图标是否全显示（关=只在整理进行时显示呼吸灯，已整理 /
+       *  已跳过不画）。纯客户端呈现，保存即生效；必须在这里声明——宿主按 schema 键
+       *  投影设置视图，没声明的键会被剥掉（#142 同款坑）。 */
+      showIcons: z.boolean().default(true),
     })
     .default({}),
   /** 记忆停用工作区名单（#28）：cwd 精确匹配（路径归一：斜杠统一 + 去尾斜杠 + 大小写
@@ -379,6 +383,7 @@ export function validateConfigUserLayer(value: unknown): void {
     if (d === null || typeof d !== 'object' || Array.isArray(d)) throw new Error('dream 必须是对象')
     const dd = d as Record<string, unknown>
     if (dd.enabled !== undefined && typeof dd.enabled !== 'boolean') throw new Error('dream.enabled 必须是布尔')
+    if (dd.showIcons !== undefined && typeof dd.showIcons !== 'boolean') throw new Error('dream.showIcons 必须是布尔')
     reqNum('dream.idleMinutes') // 顶层校验器只认顶层键，dream 子键在此手查
     if (dd.idleMinutes !== undefined && (typeof dd.idleMinutes !== 'number' || !Number.isFinite(dd.idleMinutes))) throw new Error('dream.idleMinutes 必须是数字')
     for (const k of ['suppressLeadMinutes', 'checkMinutes', 'rulesReviewDays'] as const) {
@@ -523,6 +528,8 @@ function resolveConfig(config: unknown): ResolvedConfig {
       checkMinutes: d.checkMinutes ?? 15,
       timeZone: d.timeZone ?? 'Asia/Shanghai',
       rulesReviewDays: d.rulesReviewDays ?? DEFAULT_RULES_REVIEW_DAYS,
+      // 只有显式的 false 才关（手编 YAML 写成 "false" 字符串之类一律按显示——默认态）。
+      showIcons: d.showIcons !== false,
     },
     delegate: (() => {
       // 反思/梦境永远 steer（主窗口执行，v0.24 拍板）；modelSpec 仅供 agent/request
@@ -838,7 +845,7 @@ const SETTINGS_SOURCE_WAIT_MS = 250
 // 启动调用）保持冻结：热改需要 dispose+重入，设置页按「需重载」语义对待（#26 同口径）。
 
 const LIVE_CONFIG_KEYS = ['hitTopK', 'hitStopwords', 'titleMax', 'reflect', 'reinject', 'reflectTurns', 'autoMigrate', 'promptLang', 'disabledWorkspaces'] as const
-const LIVE_DREAM_KEYS = ['enabled', 'idleMinutes', 'suppressWindows', 'suppressLeadMinutes', 'checkMinutes', 'timeZone', 'rulesReviewDays'] as const
+const LIVE_DREAM_KEYS = ['enabled', 'idleMinutes', 'suppressWindows', 'suppressLeadMinutes', 'checkMinutes', 'timeZone', 'rulesReviewDays', 'showIcons'] as const
 
 /** 工作区是否在停用名单（归一后精确匹配）。导出供测试直调。 */
 export function workspaceDisabledMatch(list: readonly string[], ws: string): boolean {
@@ -916,6 +923,21 @@ export function applyLiveConfig(resolved: ResolvedConfig, readLiveConfig: () => 
   for (const key of LIVE_DREAM_KEYS) defineLive(dreamView, key, (): DreamConfig => readLiveConfig().dream)
   Object.defineProperty(resolved, 'dream', { configurable: true, enumerable: true, get: () => dreamView })
   return resolved
+}
+
+/**
+ * 会话列表月牙显示开关（`dream.showIcons`，#153）的现值，dreamed-sessions 快照路由每次
+ * 请求现算。不借主活读取器：它有 SETTINGS_SOURCE_WAIT_MS 的节流窗口，设置页保存后客户端
+ * 立刻回拉，撞进窗口就会拿到上一次的旧值（开关看起来「没生效」）。源读取抛错时回落
+ * 调用方给的兜底值（主读取器的值，最坏晚一个窗口），不让图标数据路由跟着 500。
+ * 导出供测试直调。
+ */
+export function resolveShowIcons(patch: unknown, getUser: () => unknown, fallback: () => boolean): boolean {
+  try {
+    return resolveConfig(mergeConfigLayer(patch, getUser() as Record<string, unknown> | undefined)).dream.showIcons
+  } catch {
+    return fallback()
+  }
 }
 
 /** 全局目录切换结果落日志（apply 与设置页 onChange 共用口径；跨盘复制带多实例提醒）。 */
@@ -2421,13 +2443,17 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   ctx.effect(() => () => clearInterval(dbSweepTimer))
 
   // 4) 会话列表"已 dream"图标数据面（仿 meow-eyes describe 路由，webServer 可选服务）：
-  //    - GET /meow-memory/dreamed-sessions：全量快照（client 挂载/重连时拉一次）；
+  //    - GET /meow-memory/dreamed-sessions：全量快照（client 挂载/重连时拉一次）+ 月牙显示开关（#153）；
   //    - GET /meow-memory/dream-events：SSE 长连接，dream 完成/新活动时推送增量信号（事件驱动，无轮询）。
   // webServer 服务可能晚于本插件就绪（fiber 并发启动竞态——实测 3080 重启后 apply 时
   // webServer 未注册 → 路由缺失、SPA fallback 接管；热重载时代服务早已就绪无此问题）。
   // 修复：立即尝试；未就绪则每 1s 重试（最多 20 次）；dispose 时清理定时器。
   // 注册挂 ctx.effect：fiber dispose 时自动注销（super-injector 热重载契约——裸注册在
   // 热重载时残留路由 → 下次 apply duplicate 报错）。
+  // #153：会话列表月牙的显示开关（dream.showIcons）随 dreamed-sessions 快照一起下发——
+  // client 图标管理器本来就是靠这个响应才有图标，值和数据同一次到达，关着开关的用户
+  // 启动时不会先闪一下月牙再消失；设置页保存后客户端重拉一次即是热生效（现算、不走
+  // 节流，理由见 resolveShowIcons）。
   const routeDisposers: Array<() => void> = []
   let routeTimer = 0
   const tryRegisterDreamRoutes = (attempt: number): void => {
@@ -2464,7 +2490,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
                 | undefined
               const sessions = typeof sessionPersistence?.list === 'function' ? await sessionPersistence.list() : []
               const states = collectDreamStates(sessions, resolved.projectDir)
-              writeJson(res, 200, { sessionIds: states.dreamed, dreamingIds: states.dreaming })
+              writeJson(res, 200, { sessionIds: states.dreamed, dreamingIds: states.dreaming, showIcons: resolveShowIcons(config, () => settingsGet?.(), () => resolved.dream.showIcons) })
             } catch (e) {
               writeJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
             }

@@ -68,6 +68,12 @@ try {
     !Object.hasOwn(probe, 'homeDirPresets'),
     JSON.stringify(Object.keys(probe)),
   )
+
+  // #153：dream.showIcons 必须在 schema 里声明——宿主按 schema 键投影设置视图，没声明的
+  // 键会被剥掉（#142 effort 同款坑），设置页保存的开关会丢。默认深填 true，false 原样透传。
+  check('#153 空输入深填 dream.showIcons=true', empty.value?.dream?.showIcons === true, `showIcons=${String(empty.value?.dream?.showIcons)}`)
+  const offResult = Config['~standard'].validate({ dream: { showIcons: false } })
+  check('#153 dream.showIcons=false 原样透传、无 issues', !offResult.issues && offResult.value?.dream?.showIcons === false, JSON.stringify(offResult.issues ?? []))
 } catch (error) {
   failed++
   console.log(`  FAIL  测试装挂失败 — ${error instanceof Error ? error.message : error}`)

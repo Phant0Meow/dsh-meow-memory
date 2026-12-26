@@ -807,6 +807,9 @@ export interface DreamConfig {
   timeZone: string
   /** rules 防 churn：内容超过该天数没改过的稳定准则不进 dream 第 1 轮清单（0=不过滤，默认 2）。 */
   rulesReviewDays: number
+  /** #153：会话列表的月牙图标是否全显示。只影响客户端画不画（关=只画整理中的呼吸灯），
+   *  整理本身照常跑；host 侧唯一的消费点是 dreamed-sessions 快照把它下发给客户端。 */
+  showIcons: boolean
 }
 
 /** rulesReviewDays 的单一默认来源（已抽到 defaults.ts，与 client 设置页「恢复默认」共用）：
