@@ -24,6 +24,14 @@
 
 import * as React from 'react'
 import { notifyDreamIconSettingsChanged } from './client-dream-icon.js'
+import {
+  createModelCatalogSource,
+  UNAVAILABLE_MODEL_CATALOG,
+  type ModelCatalogReasoningInfo,
+  type ModelCatalogSnapshot,
+  type ModelCatalogSource,
+  type ModelCatalogValue,
+} from './client-model-catalog.js'
 import { factoryDefaultOf } from './defaults.js'
 import { getUiLocale, onUiLocaleChange, t, UI_KEYS, type UiKey } from './i18n/index.js'
 
@@ -38,12 +46,15 @@ const CSS = `
 .meowmm_set_group{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600;margin-top:2px}
 .meowmm_set_row{align-items:flex-start;display:flex;flex-wrap:wrap;gap:6px 10px;justify-content:space-between}
 .meowmm_set_rowtext{display:flex;flex-direction:column;gap:2px;min-width:0}
+
 .meowmm_set_row>.meowmm_set_rowtext{flex:1 1 180px}
 .meowmm_set_label{font-size:13px;font-weight:500;overflow-wrap:anywhere}
 .meowmm_set_labelrow{align-items:center;display:flex;flex-wrap:wrap;gap:4px 8px}
 .meowmm_set_hint{color:var(--dsw-alias-label-caption);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .meowmm_set_ctrl{align-items:center;display:flex;flex:0 1 auto;flex-wrap:wrap;gap:8px;max-width:100%;min-width:0;padding-top:2px}
 .meowmm_set_input{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;box-sizing:border-box;color:inherit;font-size:13px;max-width:100%;min-width:0;padding:4px 8px;width:190px}
+.meowmm_set_select{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;box-sizing:border-box;color:inherit;font-size:13px;max-width:100%;min-width:190px;padding:4px 8px;width:260px}
+.meowmm_set_select:disabled{opacity:.6}
 .meowmm_set_input_err{border-color:#f43f5e}
 .meowmm_set_input_time{font-family:ui-monospace,monospace;width:230px}
 .meowmm_set_check{cursor:pointer;flex:none}
@@ -72,6 +83,7 @@ const CSS = `
   .meowmm_set_ctrl{flex:1 1 auto;padding-top:0;width:100%}
   .meowmm_set_ctrl .meowmm_set_input{flex:1 1 140px;width:auto}
   .meowmm_set_ctrl .meowmm_set_input_time{flex-basis:180px}
+  .meowmm_set_ctrl .meowmm_set_select{flex:1 1 200px;min-width:0;width:auto}
   .meowmm_set_homedir_input{margin-left:0;max-width:100%;width:100%}
   .meowmm_set_homedir_path{padding-left:0}
 }
@@ -88,7 +100,7 @@ interface FieldSpec {
   key: string
   sub?: string
   label: UiKey
-  type: 'bool' | 'num' | 'str' | 'homeDir'
+  type: 'bool' | 'num' | 'str' | 'homeDir' | 'catalogModel' | 'catalogEffort'
   hint?: UiKey
   placeholder?: string
 }
@@ -131,8 +143,8 @@ const FIELDS: GroupSpec[] = [
   {
     title: 'settings.group.delegate',
     fields: [
-      { key: 'model', sub: 'delegate', label: 'settings.field.delegateModel.label', type: 'str', hint: 'settings.field.delegateModel.hint', placeholder: 'settings.field.delegateModel.placeholder' },
-      { key: 'effort', sub: 'delegate', label: 'settings.field.delegateEffort.label', type: 'str', hint: 'settings.field.delegateEffort.hint', placeholder: 'settings.field.delegateEffort.placeholder' },
+      { key: 'model', sub: 'delegate', label: 'settings.field.delegateModel.label', type: 'catalogModel', hint: 'settings.field.delegateModel.hint', placeholder: 'settings.field.delegateModel.placeholder' },
+      { key: 'effort', sub: 'delegate', label: 'settings.field.delegateEffort.label', type: 'catalogEffort', hint: 'settings.field.delegateEffort.hint', placeholder: 'settings.field.delegateEffort.placeholder' },
     ],
   },
   {
@@ -196,6 +208,100 @@ export function serializeSuppressWindows(w: Array<{ start: string; end: string }
   return (w ?? []).map((x) => `${x.start}-${x.end}`).join(', ')
 }
 
+// ── 整理任务模型：目录 → 下拉选项 ────────────────────────────────────────────
+
+interface ModelChoiceGroup {
+  id: string
+  name: string
+  options: Array<{ value: string; label: string }>
+}
+
+interface EffortChoice {
+  value: string
+  label: string
+  disabled?: boolean
+}
+
+/** 宿主模型目录 → 原生 select 的分组选项；value 固定 `provider/model`（delegate.model 的 dsh route 格式）。 */
+function modelChoiceGroups(catalog: ModelCatalogValue | null): ModelChoiceGroup[] {
+  const groups = Array.isArray(catalog?.groups) ? catalog.groups : []
+  const out: ModelChoiceGroup[] = []
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object' || typeof group.id !== 'string' || group.id === '') continue
+    const models = Array.isArray(group.models) ? group.models : []
+    const options: Array<{ value: string; label: string }> = []
+    for (const model of models) {
+      if (model === null || typeof model !== 'object' || typeof model.id !== 'string' || model.id === '') continue
+      const name = typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id
+      options.push({
+        value: `${group.id}/${model.id}`,
+        label: name === model.id ? model.id : `${name} (${model.id})`,
+      })
+    }
+    if (options.length === 0) continue
+    out.push({
+      id: group.id,
+      name: typeof group.name === 'string' && group.name.length > 0 ? group.name : group.id,
+      options,
+    })
+  }
+  return out
+}
+
+/**
+ * 找 delegate 模型声明的思考档位：
+ * - 已选 delegate 模型 → 按 `provider/model` 精确查目录（model id 里可以再含 `/`，只切第一个）；
+ * - 留空（= 主会话模型）→ 用目录的 default 模型兜底，给档位下拉一个合理的候选集；
+ *   主会话实际模型可能是别的，但 inherit / 剥离两项永远可选，显式档位仅作提示。
+ */
+function reasoningForDelegate(catalog: ModelCatalogValue | null, delegateModel: string): ModelCatalogReasoningInfo | undefined {
+  if (catalog === null) return undefined
+  const groups = Array.isArray(catalog.groups) ? catalog.groups : []
+  let provider: string | undefined
+  let modelId: string | undefined
+  if (delegateModel === '') {
+    const def = catalog.default
+    if (def !== null && typeof def === 'object') {
+      provider = typeof def.provider === 'string' ? def.provider : undefined
+      modelId = typeof def.model === 'string' ? def.model : undefined
+    }
+  } else {
+    const slash = delegateModel.indexOf('/')
+    if (slash > 0 && slash < delegateModel.length - 1) {
+      provider = delegateModel.slice(0, slash)
+      modelId = delegateModel.slice(slash + 1)
+    }
+  }
+  if (provider === undefined || modelId === undefined) return undefined
+  const group = groups.find((g) => g !== null && typeof g === 'object' && g.id === provider)
+  const models = Array.isArray(group?.models) ? group.models : []
+  const model = models.find((m) => m !== null && typeof m === 'object' && m.id === modelId)
+  return model?.reasoning
+}
+
+/** 思考档位下拉：剥离（空串，默认）+ inherit + 目标模型声明的 efforts；当前值不合法时保留为禁用项。 */
+function effortChoicesOf(reasoning: ModelCatalogReasoningInfo | undefined, current: string): EffortChoice[] {
+  const choices: EffortChoice[] = [
+    { value: '', label: t('settings.delegateEffort.strip') },
+    { value: 'inherit', label: t('settings.delegateEffort.inherit') },
+  ]
+  const efforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : []
+  for (const effort of efforts) {
+    if (effort === null || typeof effort !== 'object' || typeof effort.id !== 'string' || effort.id === '') continue
+    if (choices.some((c) => c.value === effort.id)) continue
+    const name = typeof effort.name === 'string' && effort.name.length > 0 ? effort.name : effort.id
+    choices.push({ value: effort.id, label: name === effort.id ? effort.id : `${name} (${effort.id})` })
+  }
+  if (!choices.some((c) => c.value === current)) {
+    choices.push({
+      value: current,
+      label: t('settings.delegateEffort.unavailable', { value: current }),
+      disabled: true,
+    })
+  }
+  return choices
+}
+
 /** 读某字段的当前合成值（顶层或子键）。 */
 function fieldValue(value: Record<string, unknown> | undefined, spec: FieldSpec): unknown {
   if (spec.sub === undefined) return value?.[spec.key]
@@ -247,8 +353,16 @@ function useUiLocale(): string {
 }
 
 /** 设置页主体（导出供测试渲染：createElement 树可直接断言文案）。 */
-export function MemorySettingsSection(props: { scope: any }): any {
+export function MemorySettingsSection(props: { scope: any; modelCatalog?: ModelCatalogSnapshot }): any {
   const scope = props.scope
+  // 模型目录（新版宿主 modelDirectories 服务）：有目录且加载完成 → 模型/档位下拉；
+  // 加载中 → 禁用的下拉占位；旧宿主没有该服务 / 读取失败 → 回退原文本框手填。
+  const catalogSnapshot = props.modelCatalog
+  const catalogState = catalogSnapshot?.status ?? 'unavailable'
+  const catalogValue = catalogState === 'ready' ? (catalogSnapshot?.value ?? null) : null
+  const catalogGroups = modelChoiceGroups(catalogValue)
+  const catalogPending = catalogState === 'idle' || catalogState === 'loading'
+  const catalogReady = catalogState === 'ready' && catalogValue !== null && catalogGroups.length > 0
   useUiLocale()
   const subscribe = React.useCallback((cb: () => void) => scope.subscribe(cb), [scope])
   const getSnapshot = React.useCallback(() => scope.getSnapshot(), [scope])
@@ -537,6 +651,88 @@ export function MemorySettingsSection(props: { scope: any }): any {
           void apply(spec, num)
         },
       })
+    } else if (spec.type === 'catalogModel' && (catalogReady || catalogPending)) {
+      // 「反思/梦境换模型」：模型列表来自宿主目录（按 provider 分组），value 用
+      // `provider/model`（dsh route 格式）。留空 = 跟随主会话（出厂默认）。
+      const selected = typeof draft === 'string' ? draft : mirrorText
+      if (!catalogReady) {
+        const label = selected === ''
+          ? t('settings.delegateModel.loading')
+          : `${selected} · ${t('settings.delegateModel.loading')}`
+        control = el('select', {
+          className: 'meowmm_set_select',
+          value: selected,
+          disabled: true,
+          'aria-label': t(spec.label),
+          'data-meow-field': draftKey(spec),
+          onChange: () => {},
+        }, el('option', { value: selected }, label))
+      } else {
+        const known = selected === '' || catalogGroups.some((group) => group.options.some((option) => option.value === selected))
+        control = el('select', {
+          className: 'meowmm_set_select',
+          value: selected,
+          disabled: !snap.writable,
+          'aria-label': t(spec.label),
+          'data-meow-field': draftKey(spec),
+          onChange: (e: any) => {
+            const next = String(e.target.value)
+            if (next === mirrorText) {
+              clearDraft(spec)
+              return
+            }
+            // 下拉保存即落库（不像文本框等 blur）；草稿先反映所选值，失败由 apply 清回。
+            setDrafts((prev) => ({ ...prev, [draftKey(spec)]: next }))
+            void apply(spec, next)
+          },
+        },
+          el('option', { value: '' }, t('settings.delegateModel.followMain')),
+          ...catalogGroups.map((group) =>
+            el('optgroup', { key: `group:${group.id}`, label: group.name },
+              ...group.options.map((option) => el('option', { key: option.value, value: option.value }, option.label)))),
+          // 已保存值不在目录里（旧版手填的裸模型名 / provider 暂时不可用）：保留显示，
+          // 不能让下拉把现值悄悄显示成别的；用户仍可改选任一列表模型或恢复默认。
+          !known ? el('option', { value: selected, disabled: true }, t('settings.delegateModel.unavailable', { value: selected })) : null,
+        )
+      }
+    } else if (spec.type === 'catalogEffort' && (catalogReady || catalogPending)) {
+      // 「换用模型的思考档位」：剥离（空串，默认）+ inherit + 所选 delegate 模型声明的
+      // efforts 动态生成；留空 delegate.model 时用目录 default 模型兜底给候选。
+      const selected = typeof draft === 'string' ? draft : mirrorText
+      if (!catalogReady) {
+        const label = selected === ''
+          ? t('settings.delegateEffort.loading')
+          : `${selected} · ${t('settings.delegateEffort.loading')}`
+        control = el('select', {
+          className: 'meowmm_set_select',
+          value: selected,
+          disabled: true,
+          'aria-label': t(spec.label),
+          'data-meow-field': draftKey(spec),
+          onChange: () => {},
+        }, el('option', { value: selected }, label))
+      } else {
+        const delegateValue = (snap.value?.delegate as Record<string, unknown> | undefined)?.model
+        const delegateModel = typeof delegateValue === 'string' ? delegateValue.trim() : ''
+        const choices = effortChoicesOf(reasoningForDelegate(catalogValue, delegateModel), selected)
+        control = el('select', {
+          className: 'meowmm_set_select',
+          value: selected,
+          disabled: !snap.writable,
+          'aria-label': t(spec.label),
+          'data-meow-field': draftKey(spec),
+          onChange: (e: any) => {
+            const next = String(e.target.value)
+            if (next === mirrorText) {
+              clearDraft(spec)
+              return
+            }
+            setDrafts((prev) => ({ ...prev, [draftKey(spec)]: next }))
+            void apply(spec, next)
+          },
+        }, ...choices.map((choice) =>
+          el('option', { key: `effort:${choice.value}`, value: choice.value, disabled: choice.disabled === true }, choice.label)))
+      }
     } else if (isSuppress) {
       const text = editingSuppress ? suppressText! : serializeSuppressWindows(raw as Array<{ start: string; end: string }> | undefined)
       const parsed = parseSuppressWindows(text)
@@ -690,6 +886,25 @@ export function MeowSettingsIcon(props: { size?: number; active?: boolean }): an
   )
 }
 
+/**
+ * 设置页包装：订阅宿主模型目录（modelDirectories 服务）并把快照传给
+ * MemorySettingsSection。没有该服务的旧宿主保持 unavailable → 原文本框手填。
+ * 订阅时 source 才开始模型目录晚到的有界轮询（没人打开设置页不空转）。
+ */
+function ModelCatalogSettingsSection(props: { scope: any; modelCatalog?: ModelCatalogSource }): any {
+  const source = props.modelCatalog
+  const subscribe = React.useCallback(
+    (cb: () => void) => (source === undefined ? () => {} : source.subscribe(cb)),
+    [source],
+  )
+  const getSnapshot = React.useCallback(
+    () => (source === undefined ? UNAVAILABLE_MODEL_CATALOG : source.getSnapshot()),
+    [source],
+  )
+  const modelCatalog = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return el(MemorySettingsSection, { scope: props.scope, modelCatalog })
+}
+
 // ── 挂载 ────────────────────────────────────────────────────────────────────
 
 /** 可选服务软取：cordis 对未声明服务的属性访问直接抛 rejectGuard（可选链防不住），
@@ -814,6 +1029,9 @@ export function applySettingsPage(ctx: any, opts?: SettingsPageMountOptions): ()
   // 用新文案重注册（官方契约原话），所以这里保存注册 disposer，语言一变就重注册。
   const mountWithScope = (scope: any): () => void => {
     injectSettingsCss()
+    // 模型目录服务不进 inject（旧宿主没有它，写进去会让整个插件 pending）：
+    // 创建 source 时软取，拿不到就等设置页真正打开时再短轮询，过期保持 unavailable。
+    const modelCatalog = createModelCatalogSource(ctx)
     let disposeEntry: (() => void) | null = null
     // #86-①：外壳 ui-settings 挂载前，sidebar.settings 的 children 表还没声明
     // settings.section——onUiLocaleChange 订阅即同步回调一次，那时注册必抛
@@ -836,9 +1054,9 @@ export function applySettingsPage(ctx: any, opts?: SettingsPageMountOptions): ()
             id: SETTINGS_NS,
             order: 35,
             label: () => t('settings.title'),
-            inject: (): unknown => ({ scope }),
+            inject: (): unknown => ({ scope, modelCatalog }),
           },
-          MemorySettingsSection,
+          ModelCatalogSettingsSection,
         )
       } catch (error) {
         console.info('[meow-memory] settings.section 尚未声明，跳过本次注册（插槽就绪后由 inject 回调补挂）：',
@@ -887,6 +1105,7 @@ export function applySettingsPage(ctx: any, opts?: SettingsPageMountOptions): ()
       } catch {
         /* 清理失败不阻塞 */
       }
+      modelCatalog.dispose()
     }
   }
 
