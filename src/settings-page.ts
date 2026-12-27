@@ -285,7 +285,7 @@ export function MemorySettingsSection(props: { scope: any }): any {
   }
 
   /** 写一个字段。scope.set 的 path 是单层键名（client 实现写死 path:[field]），所以：
-   *  顶层=直接 set 该键；子字段=基于「user 层父对象」合成 patch 后整体 set 父键——
+   *  顶层=直接 set 该键；子字段=基于「user 层母对象」合成 patch 后整体 set 母键——
    *  不基于合成值合成（那会把 base 预填值整个搬进 user 层，徽章全变"已覆盖"），
    *  也不取 mergedValue[key]（那取的是顶层同名键/undefined，正是 2026-09-03 弹回 bug 的根因）。
    *  另：scope.set 永不 reject——校验被拒时 client 静默 recover 重载镜像，
@@ -370,8 +370,8 @@ export function MemorySettingsSection(props: { scope: any }): any {
         if (spec.sub === undefined) {
           await scope.unset(spec.key)
         } else {
-          // scope.unset 同样只认单层键：unset 父键会连坐整个子对象。
-          // 「恢复未设置」= set 回去掉该字段的 user 层父对象；父对象空了才 unset 父键。
+          // scope.unset 同样只认单层键：unset 母键会连坐整个子对象。
+          // 「恢复未设置」= set 回去掉该字段的 user 层母对象；母对象空了才 unset 母键。
           const user = scope.getSnapshot().user as Record<string, unknown> | undefined
           const parent = { ...((user?.[spec.sub] as Record<string, unknown>) ?? {}) }
           delete parent[spec.key]

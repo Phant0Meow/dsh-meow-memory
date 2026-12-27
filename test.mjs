@@ -1857,7 +1857,7 @@ check('eight tools registered', tools.length === 8 && ['memory_remember', 'memor
   rmSync(tmpH, { recursive: true, force: true })
 }
 
-// memory_dream 工具入口：子代理会话拒绝（与 /dream 命令守卫同语义——fork 播种父
+// memory_dream 工具入口：子代理会话拒绝（与 /dream 命令守卫同语义——fork 播种母
 // 会话 turn，工具 schema 对子代理可见，误调在此拦下，不进 windows 表不留痕迹）。
 // 底层 startWindowDream 的手动豁免不受影响（见上方"manual startWindowDream"用例）。
 {

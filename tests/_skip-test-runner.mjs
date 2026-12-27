@@ -42,7 +42,7 @@ check('capture null for non-element target', captureSessionIdFromTarget(null) ==
 check('capture null when row has no fiber', captureSessionIdFromTarget(fakeTarget({ rowFiber: null })) === null)
 
 // ── retitleLeaf ──────────────────────────────────────────────────────────────
-// 节点桩：叶子（无 children）有固定文本；父节点文本=子节点拼接；set 写 _text 优先返回。
+// 节点桩：叶子（无 children）有固定文本；母节点文本=子节点拼接；set 写 _text 优先返回。
 function node(children, text) {
   return {
     children: children ?? [],

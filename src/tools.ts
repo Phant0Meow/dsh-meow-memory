@@ -170,7 +170,7 @@ export function workspaceOf(exec: ToolRunContext): string | undefined {
 export function sessionIdOf(exec: ToolRunContext): string | null {
   const header = (exec.agent?.session?.header ?? {}) as { id?: unknown; parentSession?: unknown; origin?: unknown }
   const id = typeof header.id === 'string' && header.id.length > 0 ? header.id : null
-  // 子 agent（origin='subagent'）：source_session 继承母窗口（用户拍板：子 agent 写记忆归属父窗口）。
+  // 子 agent（origin='subagent'）：source_session 继承母窗口（用户拍板：子 agent 写记忆归属母窗口）。
   // 注意：GUI fork/续写的主会话也有 parentSession 但 origin 无——不继承（它是独立主会话）。
   if (header.origin === 'subagent' && header.parentSession !== undefined) {
     const p = header.parentSession
@@ -264,7 +264,7 @@ function editShortIdOf(sid: string): string {
 /** 写入事件坐标：轮次自 session.events 数 turn/start；场景由当前轮内的标记消息判定；
  *  reflect/dream 场景再扫当前轮之前的日志取上次同类标记所在轮（+1=素材起点）。
  *  会话取 exec.agent.session.header.id（实际执行写入的会话，子代理=子代理自己的会话），
- *  不用 sessionIdOf（它按既定惯例把子代理归属父窗口，那是 source_session 的语义）。 */
+ *  不用 sessionIdOf（它按既定惯例把子代理归属母窗口，那是 source_session 的语义）。 */
 function editContextOf(exec: ToolRunContext, workspace: string, dir: string): { shortId: string; turn: number; fromTurn: number | null; scenario: 'jot' | 'reflect' | 'dream' } | null {
   const header = (exec.agent as { session?: { header?: { id?: unknown } } } | undefined)?.session?.header
   const sid = typeof header?.id === 'string' && header.id.length > 0 ? header.id : null

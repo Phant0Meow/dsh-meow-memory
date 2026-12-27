@@ -2,7 +2,7 @@
  * client-participation-menu 测试：会话行「…」菜单「记忆参与」官方子菜单（v0.38.0）。
  *
  * 锁死的行为：
- * 1. buildParticipationActions：父行「记忆参与 · <当前模式>」+ 四个子项（全开/不自动
+ * 1. buildParticipationActions：母行「记忆参与 · <当前模式>」+ 四个子项（全开/不自动
  *    注入/不自动整理/只用工具），当前模式带勾图标、不置灰；空 sessionId 返回 []。
  * 2. installParticipationMenu：无 contextMenus 服务 → 返回 null、不抛、不注册。
  * 3. 注册契约：id/target='session'/order=550、observe 重解析源、resolve 同步返回。
@@ -133,7 +133,7 @@ const LABELS_ZH = ['功能全开', '不自动注入', '不自动整理', '只用
   const m = await loadModule()
   const actions = m.buildParticipationActions('s1', async () => {})
   const parent = actions[0]
-  check('父行：单元素数组，文案「记忆参与 · 当前模式」，图标月牙', actions.length === 1 &&
+  check('母行：单元素数组，文案「记忆参与 · 当前模式」，图标月牙', actions.length === 1 &&
     parent.id === 'participation' && parent.label === '记忆参与 · 功能全开' && parent.icon?.key === 'meow-memory.participation',
     JSON.stringify({ label: parent?.label, icon: parent?.icon }))
   const children = parent.children ?? []
@@ -172,7 +172,7 @@ const LABELS_ZH = ['功能全开', '不自动注入', '不自动整理', '只用
   let bumps = 0
   const off = source.subscribe(() => { bumps++ })
   const actions = await reg.resolve({ sessionId: 's1' }, new AbortController().signal)
-  check('resolve：父行状态后缀（默认功能全开）', actions[0]?.label === '记忆参与 · 功能全开')
+  check('resolve：母行状态后缀（默认功能全开）', actions[0]?.label === '记忆参与 · 功能全开')
   check('resolve：空 sessionId → []', (await reg.resolve({}, new AbortController().signal)).length === 0)
 
   const child = actions[0].children.find((c) => c.id === 'writeonly')
@@ -185,7 +185,7 @@ const LABELS_ZH = ['功能全开', '不自动注入', '不自动整理', '只用
     h.notifications[0].text.includes('不自动注入'), JSON.stringify(h.notifications))
   check('缓存更新 → observe 重解析源通知', bumps > 0)
   const after = await reg.resolve({ sessionId: 's1' }, new AbortController().signal)
-  check('重解析：父行后缀 + 当前模式勾换位', after[0].label === '记忆参与 · 不自动注入' &&
+  check('重解析：母行后缀 + 当前模式勾换位', after[0].label === '记忆参与 · 不自动注入' &&
     after[0].children.find((c) => c.id === 'writeonly').icon?.key === 'meow-memory.participation.current' &&
     after[0].children.find((c) => c.id === 'active').icon === undefined)
   const postCountBefore = server.calls.filter((c) => c.method === 'POST').length
@@ -220,7 +220,7 @@ const LABELS_ZH = ['功能全开', '不自动注入', '不自动整理', '只用
   check('失败：run reject（宿主用 failureLabel 提示）', err !== null)
   check('失败：不弹成功 Toast', h.notifications.length === 0)
   const re = await reg.resolve({ sessionId: 's5' }, new AbortController().signal)
-  check('失败：乐观更新已回滚（父行回到原模式）', re[0].label === '记忆参与 · 功能全开')
+  check('失败：乐观更新已回滚（母行回到原模式）', re[0].label === '记忆参与 · 功能全开')
   check('失败：没有落进服务端状态', server.scopes.get('s5')?.dream !== true && server.scopes.get('s5')?.inject !== true)
   dispose()
 }

@@ -382,7 +382,7 @@ try {
   })
   // rc.4 形态（装机包 dsh-client-ui-chat TurnNavigator.tsx）：nav 不带内联变量、自带 aria-label；
   // 刻度是虚拟列表——按钮直接挂在 marks 容器下、带 data-index。memory 轮只能藏按钮自身
-  //（藏父节点 = 整条导航消失），布局保持固定间距。
+  //（藏母节点 = 整条导航消失），布局保持固定间距。
   const nav4 = document.createElement('nav')
   nav4.className = 'ab12cd_frame'
   nav4.setAttribute('aria-label', 'Turn navigation')
@@ -401,7 +401,7 @@ try {
   check('rc.4 rail hides exactly the memory turn marks on the buttons themselves', () => {
     assert.deepEqual(marks4().map(b => b.style.visibility), ['', 'hidden', ''])
     assert.equal(marks4()[1].hasAttribute('data-meow-memory-nav-hidden'), true)
-    assert.equal(query(nav4, '.ab12cd_marks').style.display, '') // 父节点不动：整条导航仍在
+    assert.equal(query(nav4, '.ab12cd_marks').style.display, '') // 母节点不动：整条导航仍在
     assert.equal(query(nav4, '.ab12cd_scroller').style.display, '')
     assert.equal(query(other, 'button').style.visibility, '') // 非导航框不受影响
   })

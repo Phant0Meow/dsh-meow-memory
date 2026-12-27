@@ -62,8 +62,8 @@
 
 ### 会话行「…」菜单「记忆参与」改为官方子菜单（四档单选）
 
-- 入口从「克隆宿主菜单项 + 自绘浮层」迁到宿主官方菜单服务 `contextMenus`：`target='session'`、`order=550`（紧跟内置「在应用中打开」500，位于「归档」600 之前），与「在应用中打开」同一套子菜单机制——父行带向右箭头，悬停 / 聚焦 / 点击 / → 展开。
-- 子菜单四档单选（当前档打勾）：**功能全开** / **不自动注入** / **不自动整理** / **只用工具**；父行文案带当前模式后缀（如「记忆参与 · 功能全开」）。选择即写库，选当前档为静默 no-op；成功弹 Toast，失败由宿主按 `failureLabel` 提示并回滚乐观更新。
+- 入口从「克隆宿主菜单项 + 自绘浮层」迁到宿主官方菜单服务 `contextMenus`：`target='session'`、`order=550`（紧跟内置「在应用中打开」500，位于「归档」600 之前），与「在应用中打开」同一套子菜单机制——母行带向右箭头，悬停 / 聚焦 / 点击 / → 展开。
+- 子菜单四档单选（当前档打勾）：**功能全开** / **不自动注入** / **不自动整理** / **只用工具**；母行文案带当前模式后缀（如「记忆参与 · 功能全开」）。选择即写库，选当前档为静默 no-op；成功弹 Toast，失败由宿主按 `failureLabel` 提示并回滚乐观更新。
 - 宿主路由 `POST /meow-memory/skip-dreams` 新增 `{ sessionId, scope }` 多档原子形态（一次写 inject + dream 两档，响应带写后的完整 scope）；旧 `{ field, value }` / `{ skip }` 形态保持不变。页面刷新而宿主插件未重载时，客户端发现响应无 `scope` 自动退回逐档写入把两档写正。
 - 门控状态抽成共享缓存（`client-memory-scope.ts`）：官方子菜单与旧版浮层读同一份；启动全量对账 + 共享轮询增量照旧。菜单每次打开 / 状态变化 / 语言切换都原地重解析（不关菜单、不闪）。
 - 旧版宿主（没有 `contextMenus` 服务）保留原 DOM 注入 + 两开关浮层作降级；服务晚到的冷启动竞态走有界重试，服务一到就切换为官方子菜单——同一时刻只走一条，菜单里不会出现两个「记忆参与」。
@@ -144,7 +144,7 @@
 - **自动反思等子代理结束再做（#145）**：`subagent` / `subagent_fork` 工具立即返回、主轮先结束，此前只要达标就马上排反思轮——和还在后台工作的子代理交错，而且只看到半截任务（报告人 5 天 17 次自动反思有 10 次如此）。现在主轮结束时子代理树还有没结算的成员就先不排，记一笔欠账；之后任一主轮结束时树已空，立即补做（不用重新凑满 `reflectTurns`）。欠账最多拖 30 分钟，仍忙则照付；补做轮里 AI 已主动用过 `memory_*` 工具则视作已还。读不到 `subagents` 服务的旧宿主走旧逻辑。
 - **`reflectTurns` 上限 50 → 500（#149）**：现场开发环境一个任务动辄上百次工具调用，上限卡得太死；只放宽可配范围，默认值 7 不变。
 - **会话列表图标不再陪聊天区重排（#144，前一半）**：dream 图标的 observer 盯着整个页面，流式输出时聊天区每次 DOM 变动都触发「全量扫会话行 + 逐行翻 React fiber」（报告人 trace：占流式段 renderer CPU 22%）。现在只响应会话列表子树内的变动。折叠视图那半（`scrollHeight` 强制布局）没动，等新 trace 再定。
-- **0.3.0 宿主：隐藏导航条 memory 轮刻度不再静默失效**：rc.4 的 turn 导航框不再带插件用来定位的内联变量，反思/梦境轮的刻度会重新露出来；刻度还改成了虚拟列表，照旧办法藏父节点会把整条导航藏掉。按 rc.4 装机包的真实结构补了新路径（给刻度按钮自身 `visibility:hidden`，不动布局），旧宿主路径原样保留。
+- **0.3.0 宿主：隐藏导航条 memory 轮刻度不再静默失效**：rc.4 的 turn 导航框不再带插件用来定位的内联变量，反思/梦境轮的刻度会重新露出来；刻度还改成了虚拟列表，照旧办法藏母节点会把整条导航藏掉。按 rc.4 装机包的真实结构补了新路径（给刻度按钮自身 `visibility:hidden`，不动布局），旧宿主路径原样保留。
 
 ### 兼容性
 
@@ -757,7 +757,7 @@
 - **设置页「喵记忆」标签页**：DSH 设置页新增与「通用」「模型」平级的顶级分区（settings.section 契约，cachebilling 同款双半身）——全部 config 项图形化可改（基础/注入命中/反思/独立执行/dream/语言六组），字段级保存（settings.yaml user 层）+单项恢复默认+「默认/已覆盖」徽章；dream 峰时窗口用 "HH:MM-HH:MM" 逗号分隔文本编辑（解析校验红框提示）。层级语义：patch config=装配基线，设置页 user 层字段级覆盖（apply 时合并，dream/delegate 子对象浅合并防丢键）。保存后热重载/重启插件生效（config 在 apply 时解析，页面顶栏明示）。RPC 写入走 validateConfigUserLayer 字段级类型校验（编不过拒写）。
 - **`delegate.reflect: true`**：反思轮不再拼接进主会话（steer 的 prompt/回应/工具调用全落主 log，折叠 UI 只是视觉隐藏）——改为起一个 **fork 子代理**（dsh `subagent_fork` 同源机制）：子代理播种主会话全部已完成 turn 的 log（user 消息、assistant 回应、工具调用与结果都在），在自己独立的 session 里执行记忆整理，**主会话 log 零写入**。子代理 `origin='subagent'`，本插件注入/反思/dream 链路对它天然跳过不自循环；同会话防重入（上一轮反思未结束不重复触发）；subagents 服务不可用自动回退 steer（功能降级而非消失）。反思触发条件、反思 prompt、记忆落库路径全部不变。
 - **`delegate.dream: true`**：dream 各组同理换 fork 子代理执行——每组一个子代理（label `meow-memory dream N/M`），组完成的 done 回调链式推进下一组；DB 租约状态机（原子抢占/CAS 推进/过期补收尾）、峰时抑制、skip 豁免、手动 /dream 与 memory_dream 语义全部不变，只换执行体与驱动源（turn-stopping steer → done 回调）。某组失败（stopReason≠completed）立即按 aborted 收尾封存已写条目，不再推进。
-- **`delegate.model`**：子代理模型路由。留空=跟随主会话（请求前缀与主会话请求同源，provider prompt cache 可命中）；`'provider/model'`（dsh route 格式）指定 provider+model，`'model'` 只换 model（provider 继承父）。主会话一个 session 一个 route，拼接方案下无法单轮换模型——fork 子代理是换模型的唯一路径（issue #7 的机制解）。**换模型强制 delegate**：model 一填 reflect/dream 自动强制开启——换模型的请求是独立流命不中主模型缓存链，占主会话上下文纯亏（猫猫拍板）。
+- **`delegate.model`**：子代理模型路由。留空=跟随主会话（请求前缀与主会话请求同源，provider prompt cache 可命中）；`'provider/model'`（dsh route 格式）指定 provider+model，`'model'` 只换 model（provider 继承母）。主会话一个 session 一个 route，拼接方案下无法单轮换模型——fork 子代理是换模型的唯一路径（issue #7 的机制解）。**换模型强制 delegate**：model 一填 reflect/dream 自动强制开启——换模型的请求是独立流命不中主模型缓存链，占主会话上下文纯亏（猫猫拍板）。
 - **主会话打点**（猫猫拍板）：delegate 模式下整理过程不进主 log，主模型对「整理发生过」无感——起子代理成功后向主会话 log append 一条极短插件标记消息（【记忆反思标记】/【记忆整理标记】，`session.append('user/message')` 纯 log 写入**不触发 LLM turn**；kind='plugin'+form='notice' → GUI 一行折叠通知、标题提取跳过）——主模型元认知知道此处整理过，后续整理以标记为界取增量。
 - **子会话收尾**：子代理会话 `origin='subagent'`，GUI 会话列表天然过滤不显示（dsh-client-ui-workspace 列表谓词实证）；settle 后再写 `workspace.archiveSession(childId)` 持久化归档集合双保险（host 无删除 API，成果在 memory.db，log 文件留存无害）。某组失败（stopReason≠completed）立即按 aborted 收尾封存已写条目，不再推进。
 - 实现形态：`src/delegate.ts` 封装 `startDelegateSubagent`（fire-and-forget、inFlight 防重入、done 回调在清账后触发防链式自挡）；dream.ts 以 `DreamLaunchFn` 抽象执行体（steer=默认，delegate 经 `setDreamDelegateEnv` 注入）；插件经 `ctx.get('subagents')` 防御式解析 host registry（spawn/fork 后端在 host composition 装配）；插件 fiber dispose 时 abort in-flight 子代理并清 delegate 环境。
@@ -765,7 +765,7 @@
 
 ### 压缩重注入第三块：本会话写过的记忆原文回放
 
-- **写痕迹 `written`**：`memory_remember`（新建/合并两条路径）与 `memory_update`（实际落库才记，空 patch 无字段变化不算写）成功后把条目 id 记入 `sessions/<id>.json` 新字段 `written`（去重 + 重复移末尾最近优先，上限 `MAX_REINJECT_WRITTEN`=20；子代理代写按既有归属语义记入父窗口文件）。`releaseSeen` 照旧保留 `written`（它正是重注入数据源，同 `projectsQueried`）。
+- **写痕迹 `written`**：`memory_remember`（新建/合并两条路径）与 `memory_update`（实际落库才记，空 patch 无字段变化不算写）成功后把条目 id 记入 `sessions/<id>.json` 新字段 `written`（去重 + 重复移末尾最近优先，上限 `MAX_REINJECT_WRITTEN`=20；子代理代写按既有归属语义记入母窗口文件）。`releaseSeen` 照旧保留 `written`（它正是重注入数据源，同 `projectsQueried`）。
 - **重注入第三块**：`buildReinjection` 在快照与项目全景之后追加【本会话写过的记忆】段——数据源 = `written` ∪ db 层 `source_session`=本会话 的条目（双保险，覆盖插件热更新前旧代码写入的条目）；按当前库最新数据解析原文（不缓存旧文本）；只回放 status=active（archived/stale 内容已失效不回放）；排除快照正文与项目全景已展示的 id（防同块重复展示）；超出上限保留最近写入的。回放的 id 记入 injected——合并更新过的他窗条目不再被关键词命中重复注入。
 - **dream 第一轮清单补口**：清单范围并入 `written`——此前"经 memory_project 全景看到条目后 update 它"不落任何痕迹（全景刻意不标记），该条目漏出 dream 复查范围；现在本会话写工具落库过的条目必进清单。
 - **文案外置**：`inject.reinjectIntro` 改为覆盖三块的通用表述（zh/en 同步）；新增 `inject.writtenSection`/`inject.writtenIntro`。

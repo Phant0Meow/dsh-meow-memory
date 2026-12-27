@@ -1705,7 +1705,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     }
     if (t !== 'user/message' && t !== 'turn/end' && t !== 'assistant/message' && t !== 'tool/result') return
     // 子代理会话不进窗口表/windowIndex：origin==='subagent'（dsh 权威标记，与注入链
-    // 同口径）。子代理的记忆活动按归属语义记父窗口名下，自身不是 dream 目标——否则
+    // 同口径）。子代理的记忆活动按归属语义记母窗口名下，自身不是 dream 目标——否则
     // dream fork 出的子代理会话也成待 dream 窗口，dream→再进表→再 dream 递归套娃
     // （2026-09-05 真机实证 8fbc5d59→2f47c15b→63dad87b，depth 无限增长）。
     // 压缩信号处理在上方，不受此 return 影响。
@@ -1842,7 +1842,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     const t0 = Date.now()
     if (decision === undefined || decision.kind !== 'enter' || signal.aborted) return decision
     if (decision.messages.length === 0) return decision
-    // 子代理不注入（origin === 'subagent'，dsh 权威标记）：它们的 prompt 由父代理提供
+    // 子代理不注入（origin === 'subagent'，dsh 权威标记）：它们的 prompt 由母代理提供
     // （如 dsh-femo 的角色上下文）。注意不能只看 parentSession——GUI fork/续写的
     // 主会话也有 parentSession（真机踩坑 2026-08-17：fca10feb 被误判为子代理导致注入全失效）。
     if (agent.session.header.origin === 'subagent') return decision

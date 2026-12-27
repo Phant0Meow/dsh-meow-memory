@@ -624,7 +624,7 @@ const NAV_HIDDEN_ATTR = 'data-meow-memory-nav-hidden'
  *    （刻度绝对定位，隐藏后留一小段空隙）；hover 预览与跳转随刻度一起消失。
  *  - 新（0.3.0-rc.4，装机包 dsh-client-ui-chat `TurnNavigator.tsx` 实证）：导航框不再带
  *    内联变量，旧定位静默失配 → memory 轮刻度重新露出来；且刻度改成虚拟列表（固定间距
- *    + transform 定位，按钮是 marks 容器的直接子节点）——再隐藏「父节点」等于把整条
+ *    + transform 定位，按钮是 marks 容器的直接子节点）——再隐藏「母节点」等于把整条
  *    导航藏掉。新形态定位 = 带 aria-label 的 nav + `button[data-index][aria-label]`
  *    刻度（不依赖类名哈希），隐藏改为给刻度按钮自身 visibility:hidden（布局中性，
  *    不破坏虚拟列表的固定间距），hover 预览/聚焦/跳转同样失效。

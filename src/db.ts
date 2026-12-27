@@ -110,7 +110,7 @@ export function isGlobalProject(field: string | null): boolean {
 /** 是否「全局适用」：未标记（null）、空串、任何全局标记（全局 / global / 当前语言写法）都算。
  *  首轮 rules 注入与关键词命中链路共用这一口径——2026-09-19 用户拍板「全局、global、null
  *  都注入」；修前 inject.ts 首轮过滤只认 project === null，于是按文档写"全局"的准则反而
- *  永不注入（口径 bug：父级库 15 条标"全局"的 rules 含 push 红线一直没进过首轮）。 */
+ *  永不注入（口径 bug：母级库 15 条标"全局"的 rules 含 push 红线一直没进过首轮）。 */
 export function isGlobalScope(field: string | null): boolean {
   if (field === null) return true
   const trimmed = field.trim()

@@ -619,11 +619,11 @@ export function dreamTool(ctx: Context, dir = '.dsh-meow', onDreamState?: DreamS
       if (!workspace) throw new Error('memory_dream: 无法确定工作区（会话无 cwd）——记忆工具需在有工作区 cwd 的会话内调用，外部/无会话调用链不受支持（#94）')
       if (!exec.agent) throw new Error('memory_dream: 无法确定当前 agent')
       if (isSubagentAgent(exec.agent)) {
-        // 子代理没有独立记忆窗口：写记忆归属父窗口，dream 也归父窗口（2026-09-05
+        // 子代理没有独立记忆窗口：写记忆归属母窗口，dream 也归母窗口（2026-09-05
         // 猫猫拍板"主窗口主 session 负责 dream"）。子代理（历史 delegate fork 的
-        // 或用户手动 fork 的）误调本工具（fork 播种父会话 turn，工具 schema 可见）在此拦下，不进
+        // 或用户手动 fork 的）误调本工具（fork 播种母会话 turn，工具 schema 可见）在此拦下，不进
         // windows 表不留 dream 痕迹。/dream 命令同款守卫见 dreamCommandDefinition。
-        return { ok: false, note: '当前是子代理会话，没有独立的记忆窗口；记忆整理归父窗口负责，无需（也不能）在此触发 dream。' }
+        return { ok: false, note: '当前是子代理会话，没有独立的记忆窗口；记忆整理归母窗口负责，无需（也不能）在此触发 dream。' }
       }
       // rulesReviewDays 双模式（issue #26 活配置）：数字（兼容旧调用/测试）或 getter
       //（注册期传入活读取 thunk，每次手动触发现读现用）。

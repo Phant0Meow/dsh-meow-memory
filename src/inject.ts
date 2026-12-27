@@ -46,7 +46,7 @@ export interface SessionSeen {
   searched: string[]
   accessed: string[]
   /** 本会话写工具落库过的记忆 id（v0.23.0）：memory_remember（新建/合并）与
-   *  memory_update（实际写入）成功后记录，子代理代写归父窗口文件（source_session 同源）。
+   *  memory_update（实际写入）成功后记录，子代理代写归母窗口文件（source_session 同源）。
    *  压缩重注入第三块数据源；releaseSeen 不清（同 projectsQueried，正是重注入数据源）。 */
   written: string[]
   /** 本会话 AI 调 memory_project 查阅过的项目名（v0.21.0，按查询顺序、去重、
@@ -482,7 +482,7 @@ export function buildProjectSectionText(db: MemoryDb, workspace: string, project
 /**
  * 压缩重注入第三块（v0.23.0）：本会话写过的记忆原文回放。
  * 数据源 = sessions/<id>.json 的 written（memory_remember/memory_update 落库痕迹，
- * 子代理代写归父窗口）∪ db 层 source_session=本会话 的新建条目（双保险，覆盖插件
+ * 子代理代写归母窗口）∪ db 层 source_session=本会话 的新建条目（双保险，覆盖插件
  * 热更新前旧代码写入的条目）。按当前库最新数据解析原文（不缓存旧文本）；只回放
  * status=active（archived/stale 内容已失效，回放会误导）；排除快照正文与项目全景
  * 已展示的 id（防同块重复）；超出 MAX_REINJECT_WRITTEN 保留最近写入的。
