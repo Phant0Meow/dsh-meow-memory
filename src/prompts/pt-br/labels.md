@@ -47,6 +47,7 @@
 - time.hours: há {n} h
 - time.days: há {n} d
 - reflect.noProjects: (nenhum ainda)
+- reflect.maskNone: (nenhuma memória foi adicionada ou atualizada nesta rodada)
 - remember.error.content: memory_remember: content é obrigatório — acrescente o que você quer lembrar e tente de novo
 - remember.error.project: memory_remember: project é obrigatório — use "{global}" para informações aplicáveis globalmente, ou o nome do projeto (separe vários projetos por vírgula) — acrescente e tente de novo
 - remember.error.keywords: memory_remember: keywords é obrigatório — dê de 8 a 13 palavras-chave de conteúdo para a recuperação (não use o nome do projeto como palavra-chave) — acrescente-as e tente de novo

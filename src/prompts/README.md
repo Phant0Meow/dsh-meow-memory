@@ -18,17 +18,20 @@ src/prompts/
 
 **`promptLang` matches the directory name verbatim** (no variant normalization): `pt` does not resolve to `pt-br`. A value with no matching directory — neither in the instance override nor in the built-in pack — falls back to `zh` **silently**; if the prompts show up in Chinese, that is why.
 
-## Slots / 槽位（9 个）
+## Slots / 槽位（12 个）
 
 | file | kind | placeholders |
 |---|---|---|
 | `system-guide.md` | whole text | — |
 | `reflect.md` | whole text | `{projectList}` |
+| `reflect-mask.md` | whole text | `{calls}` |
 | `dream-header.md` | whole text | `{timestamp}` `{idx}` `{total}` `{roundKind}` |
 | `dream-atomic.md` | whole text | `{list}` |
 | `dream-topic.md` | whole text | `{list}` |
 | `dream-project-summary.md` | whole text | `{projects}` |
 | `welcome-guide.md` | whole text | `{homePath}` |
+| `first-create-notice.md` | whole text | `{dbPath}` |
+| `external-memory-notice.md` | whole text | — |
 | `labels.md` | key-value lines | per key（e.g. `{label}` `{name}` `{list}` `{n}`） |
 | `tools.md` | key-value lines | — |
 

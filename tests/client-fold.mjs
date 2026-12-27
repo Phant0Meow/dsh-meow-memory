@@ -728,5 +728,28 @@ console.log('=== 15. 标记头部匹配 ===')
   check('reflect prompt 正文提 dream 标记不改变变体', groups2.some((g) => g.id === 'ctx-r-poison' && g.variant === 'reflect'))
 }
 
+// ---- 16. v0.40.0 反思轮遮蔽提示 ----
+console.log('=== 16. 遮蔽提示 ===')
+{
+  const nodes = new Map([
+    ['ctx-r', contextNode('ctx-r', REFLECT, turnLoc(6))],
+    ['asst-6', assistantNode('asst-6', turnLoc(6), 'settled')],
+    ['ctx-d', contextNode('ctx-d', DREAM, turnLoc(7))],
+    ['asst-7', assistantNode('asst-7', turnLoc(7), 'settled')],
+  ])
+  const s = snapshot(['ctx-r', 'asst-6', 'ctx-d', 'asst-7'], nodes, () => [])
+  const plain = computeFoldGroups(s)
+  check('无遮蔽集合：不标 masked', plain.every((g) => g.masked === false))
+  const masked = computeFoldGroups(s, new Set([6, 7]))
+  check('遮蔽集含 turn 6/7：reflect 标 masked、dream 永不标', masked.find((g) => g.id === 'ctx-r')?.masked === true && masked.find((g) => g.id === 'ctx-d')?.masked === false)
+  setUiLocaleForTest('zh')
+  const labelMasked = foldLabel(masked.find((g) => g.id === 'ctx-r'), false)
+  check('横条文案带「为了省Token，反思轮文本不发给模型。」', labelMasked.includes('为了省Token，反思轮文本不发给模型。'))
+  check('未遮蔽横条拿不到这句提示', !foldLabel(plain.find((g) => g.id === 'ctx-r'), false).includes('为了省Token'))
+  setUiLocaleForTest('en')
+  check('英文环境遮蔽提示跟随语言', foldLabel(masked.find((g) => g.id === 'ctx-r'), false).includes("reflection turn's text is not sent"))
+  setUiLocaleForTest('zh')
+}
+
 console.log(failures === 0 ? '\nALL CLIENT-FOLD TESTS PASSED ✅' : `\n${failures} FAILURES ❌`)
 process.exit(failures === 0 ? 0 : 1)

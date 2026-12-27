@@ -4678,6 +4678,344 @@ rmSync(wsNoDb, { recursive: true, force: true })
   }
 }
 
+// ── v0.40.0：反思轮遮蔽（reflect-mask）──────────────────────────────────────
+{
+  const mod40 = await import('./lib/index.js')
+  const {
+    planReflectMask, collectMemoryCalls, buildReflectMaskText, maskReflectTurn,
+    maskedReflectTurnsOf, isReflectMaskEvent, markMaskedReflectTurn, readMaskedReflectTurns,
+    validateConfigUserLayer, CONFIG_DEFAULTS, factoryDefaultOf,
+  } = mod40
+  const PLUGIN_MEM = { kind: 'plugin:meow-memory' }
+  const REFLECT_TEXT = '[meow-memory-reflect] 记忆反思任务'
+  const turnStartEv = (turn) => ({ type: 'turn/start', data: { turn } })
+  const userEv = (text, source = PLUGIN_MEM, extra = {}) => ({ type: 'user/message', data: { content: [{ type: 'text', text }], source }, ...extra })
+  const asstEv = (blocks) => ({ type: 'assistant/message', data: { message: { content: blocks } } })
+  const toolCall = (id, name, args = '{}') => ({ type: 'tool-call', id, name, arguments: args })
+  const resultEv = (callId, isError = false) => ({ type: 'tool/result', data: { message: { isError, source: { kind: 'tool', callId }, content: [{ type: 'text', text: '{}' }] } } })
+  const seqEvs = (list) => list.map((e, i) => ({ seq: i, time: 0, ...e }))
+  const surfaceOf = (evs) => evs.filter((e) => e.type === 'user/message' || e.type === 'assistant/message' || e.type === 'tool/result' || e.type === 'system/message' || e.type === 'developer/message').map((e) => e.seq)
+
+  // 1) 基本反思轮：一段覆盖整轮节点；只保留 memory_remember/memory_update 调用 JSON
+  {
+    const evs = seqEvs([
+      turnStartEv(2),
+      userEv(REFLECT_TEXT),
+      asstEv([toolCall('c1', 'memory_remember', '{"content":"A","project":"p","keywords":["a"],"importance":2}'), toolCall('c2', 'read', '{"path":"x"}')]),
+      resultEv('c1'),
+      resultEv('c2'),
+      asstEv([{ type: 'text', text: '已记录' }]),
+    ])
+    const surface = surfaceOf(evs)
+    const plan = planReflectMask(evs, surface)
+    check('v0.40 基本计划：一段覆盖整轮可遮节点', plan !== null && plan.turn === 2 && plan.segments.length === 1
+      && JSON.stringify(plan.segments[0].seqs) === JSON.stringify(surface) && plan.segments[0].startSeq === surface[0] && plan.segments[0].endSeq === surface[surface.length - 1])
+    check('v0.40 只保留 memory 工具调用（read 丢弃）', plan.calls.length === 1 && plan.calls[0].name === 'memory_remember' && plan.calls[0].argumentsText.includes('"content":"A"'))
+    const text = buildReflectMaskText(plan.calls)
+    check('v0.40 替换说明：抬头 + 记忆已更新如下 + 调用 JSON', text.startsWith('【记忆反思任务触发】\n记忆已更新如下：\n- memory_remember {') && text.includes('"project":"p"'))
+    const noCall = buildReflectMaskText([])
+    check('v0.40 无成功调用：只有抬头与占位说明', noCall.startsWith('【记忆反思任务触发】') && noCall.includes('本轮没有新增或更新记忆') && !noCall.includes('{calls}'))
+  }
+
+  // 2) 用户插话过的轮次整轮不遮；dream 指令轮不遮；已遮过幂等；旧宿主无 source 的 steer 指令认
+  {
+    const interject = seqEvs([
+      turnStartEv(3),
+      userEv(REFLECT_TEXT),
+      userEv('用户插话', { kind: 'user' }),
+      asstEv([{ type: 'text', text: '回复' }]),
+    ])
+    check('v0.40 用户插话过的反思轮不遮', planReflectMask(interject, surfaceOf(interject)) === null)
+
+    const dreamOnly = seqEvs([
+      turnStartEv(4),
+      userEv('[meow-memory-dream] 整理任务'),
+      asstEv([{ type: 'text', text: '整理完成' }]),
+    ])
+    check('v0.40 只有 dream 指令的轮不遮', planReflectMask(dreamOnly, surfaceOf(dreamOnly)) === null)
+
+    const already = seqEvs([
+      turnStartEv(5),
+      userEv(REFLECT_TEXT),
+      asstEv([{ type: 'text', text: '完成' }]),
+    ])
+    const maskEv = { seq: already.length, time: 0, ...userEv('【记忆反思任务触发】\n记忆已更新如下：\n（无）', { kind: 'plugin:meow-memory', mask: 'reflect' }, { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 }, sourceEventSeqs: [1, 2] }) }
+    check('v0.40 已有遮蔽事件（同 turn）→ 幂等返回 null', planReflectMask([...already, maskEv], [3]) === null)
+
+    const legacySteer = seqEvs([
+      turnStartEv(6),
+      { type: 'user/message', data: { content: [{ type: 'text', text: REFLECT_TEXT }] } }, // 旧宿主 steer：无 source
+      asstEv([{ type: 'text', text: '完成' }]),
+    ])
+    const legacyPlan = planReflectMask(legacySteer, surfaceOf(legacySteer))
+    check('v0.40 旧宿主无 source 的 steer 反思指令也认', legacyPlan !== null && legacyPlan.segments.length === 1)
+  }
+
+  // 3) 外来节点切断连续段：system / 别的插件注入 / developer 不遮，段按归属拆开；runtime-context 属于可遮
+  {
+    const evs = seqEvs([
+      turnStartEv(7),
+      userEv(REFLECT_TEXT),
+      asstEv([{ type: 'text', text: 'a1' }]),
+      resultEv('x1'),
+      { type: 'system/message', data: { message: { content: [] }, source: { kind: 'system-prompt' } } },
+      userEv('<system-reminder>ctx', { kind: 'runtime-context', form: 'snapshot' }),
+      asstEv([{ type: 'text', text: 'a2' }]),
+      userEv('time', { kind: 'time-context' }),
+      { type: 'developer/message', data: { message: { content: [] }, source: { kind: 'tool-registry' } } },
+      asstEv([{ type: 'text', text: 'a3' }]),
+    ])
+    const surface = surfaceOf(evs)
+    const plan = planReflectMask(evs, surface)
+    const sysSeq = evs[4].seq
+    const otherSeq = evs[7].seq
+    const devSeq = evs[8].seq
+    check('v0.40 外来节点切断连续段：共 3 段', plan !== null && plan.segments.length === 3, plan === null ? 'null' : JSON.stringify(plan.segments))
+    if (plan !== null) {
+      check('v0.40 段1=指令+assistant+tool-result（system 前）', JSON.stringify(plan.segments[0].seqs) === JSON.stringify(surface.slice(0, 3)))
+      check('v0.40 段2=runtime-context+assistant（不含 time-context）', JSON.stringify(plan.segments[1].seqs) === JSON.stringify([evs[5].seq, evs[6].seq]))
+      check('v0.40 段3=developer 之后的 assistant', JSON.stringify(plan.segments[2].seqs) === JSON.stringify([evs[9].seq]))
+      const all = plan.segments.flatMap((s) => s.seqs)
+      check('v0.40 外来节点绝不进被遮清单', !all.includes(sysSeq) && !all.includes(otherSeq) && !all.includes(devSeq))
+    }
+  }
+
+  // 4) PTC 形态：tool/ptc-dispatch 带归一化 arguments；失败调用不进清单；memory_search 不进清单
+  {
+    const d = (sub, name, args, isError = false) => ({ type: 'tool/ptc-dispatch', data: { rootCallId: 'rc', parentCallId: 'rc', subCallId: sub, name, arguments: args, isError, content: [] } })
+    const evs = seqEvs([
+      turnStartEv(8),
+      userEv(REFLECT_TEXT),
+      asstEv([toolCall('rc', 'run_code', '{"code":"..."}')]),
+      d('rc:ptc:1', 'memory_remember', { content: 'B', project: 'p' }),
+      d('rc:ptc:2', 'memory_update', { id: 'z9', content: 'C' }, true),
+      d('rc:ptc:3', 'memory_search', { query: 'q' }),
+      d('rc:ptc:4', 'memory_update', { id: 'z1', status: 'archived' }),
+      resultEv('rc'),
+    ])
+    const plan = planReflectMask(evs, surfaceOf(evs))
+    const calls = plan === null ? [] : plan.calls
+    check('v0.40 PTC：只留成功的 memory_remember/memory_update', calls.length === 2
+      && calls[0].name === 'memory_remember' && calls[0].argumentsText === '{"content":"B","project":"p"}'
+      && calls[1].name === 'memory_update' && calls[1].argumentsText === '{"id":"z1","status":"archived"}', JSON.stringify(calls))
+
+    // 顶层调用失败（tool/result isError）→ 不进清单
+    const failedTop = seqEvs([
+      turnStartEv(9),
+      userEv(REFLECT_TEXT),
+      asstEv([toolCall('c9', 'memory_update', '{"id":"z2","status":"archived"}')]),
+      resultEv('c9', true),
+    ])
+    const p9 = planReflectMask(failedTop, surfaceOf(failedTop))
+    check('v0.40 顶层失败调用不进清单', p9 !== null && p9.calls.length === 0)
+  }
+
+  // 5) maskedReflectTurnsOf / isReflectMaskEvent
+  {
+    const maskEv = (seq, sh) => ({ seq, time: 0, type: 'user/message', surfaceOp: { op: 'replace', startSeq: sh, endSeq: sh }, sourceEventSeqs: [sh],
+      data: { content: [{ type: 'text', text: '【记忆反思任务触发】' }], source: { kind: 'plugin:meow-memory', mask: 'reflect' } } })
+    check('v0.40 isReflectMaskEvent 认遮蔽替换事件', isReflectMaskEvent(maskEv(5, 1)) === true)
+    check('v0.40 isReflectMaskEvent 不认普通快照消息', isReflectMaskEvent({ type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'plugin:meow-memory', form: 'snapshot' }, content: [] } }) === false)
+    const log = [
+      { seq: 0, type: 'turn/start', data: { turn: 3 } },
+      maskEv(2, 1),
+      { seq: 3, type: 'turn/end', data: { turn: 3 } },
+      { seq: 4, type: 'turn/start', data: { turn: 4 } },
+      { seq: 5, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [] } },
+    ]
+    check('v0.40 maskedReflectTurnsOf 按 turn 归组去重', JSON.stringify(maskedReflectTurnsOf(log)) === '[3]')
+  }
+
+  // 6) 假会话（模拟宿主 surface：新版 startSeq/endSeq / 旧版 start/end / 无 replace 能力）
+  const makeFakeSession = (evs, opts = {}) => {
+    const log = [...evs]
+    let nodes = surfaceOf(log)
+    const session = {
+      get events() { return log },
+      get surface() { return { nodes } },
+      append(type, data, o) {
+        const ev = { type, seq: log.length, time: 0, data, ...(o?.surfaceOp === undefined ? {} : { surfaceOp: o.surfaceOp }), ...(o?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: o.sourceEventSeqs }) }
+        if (type === 'user/message' || type === 'assistant/message' || type === 'tool/result') {
+          const op = o?.surfaceOp
+          if (opts.noReplace === true) throw new Error('carries an invalid replace surfaceOp')
+          if (op === 'append') nodes.push(ev.seq)
+          else if (op !== null && typeof op === 'object') {
+            const modern = Object.hasOwn(op, 'startSeq')
+            if ((opts.shape === 'old') === modern) throw new Error('carries an invalid replace surfaceOp')
+            const start = modern ? op.startSeq : op.start
+            const end = modern ? op.endSeq : op.end
+            const si = nodes.indexOf(start)
+            const ei = nodes.indexOf(end)
+            if (si === -1 || ei === -1 || si > ei) throw new Error('surface replace: range not found')
+            const shadowed = nodes.slice(si, ei + 1)
+            const seqs = Array.isArray(o?.sourceEventSeqs) ? o.sourceEventSeqs : []
+            if (shadowed.some((x) => !seqs.includes(x))) throw new Error('surface replace: sourceEventSeqs must include every shadowed surface node')
+            nodes = [...nodes.slice(0, si), ev.seq, ...nodes.slice(ei + 1)]
+          } else {
+            throw new Error('surface-eligible event requires surfaceOp')
+          }
+        }
+        log.push(ev)
+        return ev
+      },
+    }
+    return { session, derived: () => nodes.map((s) => log[s]) }
+  }
+
+  {
+    // 6a) 新版形状：替换成功、surface 只剩替换说明、原节点仍在日志里
+    const evs = seqEvs([
+      { type: 'user/message', data: { content: [{ type: 'text', text: '上一轮用户消息' }], source: { kind: 'user' } } },
+      asstEv([{ type: 'text', text: '上一轮回复' }]),
+      turnStartEv(1),
+      userEv(REFLECT_TEXT),
+      asstEv([toolCall('c1', 'memory_remember', '{"content":"A","project":"p","keywords":["a"],"importance":2}')]),
+      resultEv('c1'),
+      asstEv([{ type: 'text', text: '已记录' }]),
+    ])
+    const f = makeFakeSession(evs)
+    const out = maskReflectTurn(f.session)
+    check('v0.40 遮蔽成功（新版形状）', out.masked === true && out.turn === 1 && out.segments === 1, JSON.stringify(out))
+    const maskEvents = f.session.events.filter((e) => isReflectMaskEvent(e))
+    check('v0.40 追加一条 replace 事件，形状 startSeq/endSeq + sourceEventSeqs 覆盖全部被遮节点', maskEvents.length === 1
+      && maskEvents[0].surfaceOp.op === 'replace' && maskEvents[0].surfaceOp.startSeq === evs[3].seq && maskEvents[0].surfaceOp.endSeq === evs[6].seq
+      && JSON.stringify(maskEvents[0].sourceEventSeqs) === JSON.stringify(evs.slice(3).map((e) => e.seq)))
+    const derived = f.derived()
+    check('v0.40 模型可见消息：前一轮原样 + 反思轮只剩替换说明', derived.length === 3
+      && derived[0].type === 'user/message' && derived[1].type === 'assistant/message'
+      && derived[2].type === 'user/message' && derived[2].data.content[0].text.startsWith('【记忆反思任务触发】')
+      && derived[2].data.content[0].text.includes('- memory_remember {"content":"A"')
+      && derived[2].data.source.mask === 'reflect')
+    check('v0.40 完整内容仍在日志（撤下的只是 surface 可见性）', f.session.events.some((e) => e.type === 'assistant/message' && e.data.message.content[0].text === '已记录'))
+    // 幂等：再调一次不追加
+    const before = f.session.events.length
+    const again = maskReflectTurn(f.session)
+    check('v0.40 幂等：已遮轮次再调不追加事件', again.masked === false && f.session.events.length === before)
+  }
+
+  {
+    // 6b) 外来节点夹在中间 → 多段替换，外来节点仍在 surface
+    const evs = seqEvs([
+      turnStartEv(2),
+      userEv(REFLECT_TEXT),
+      asstEv([toolCall('c1', 'memory_remember', '{"content":"A"}')]),
+      resultEv('c1'),
+      { type: 'system/message', data: { message: { content: [] }, source: { kind: 'system-prompt' } } },
+      asstEv([{ type: 'text', text: '后半段' }]),
+    ])
+    const f = makeFakeSession(evs)
+    const out = maskReflectTurn(f.session)
+    const maskEvents = f.session.events.filter((e) => isReflectMaskEvent(e))
+    const derivedTypes = f.derived().map((e) => e.type)
+    check('v0.40 夹 system 消息 → 两段替换，system 节点保留', out.masked === true && out.segments === 2 && maskEvents.length === 2
+      && derivedTypes.includes('system/message') && derivedTypes.filter((t) => t === 'user/message').length === 2)
+  }
+
+  {
+    // 6c) 旧宿主形状（start/end）：自动换形状成功
+    const evs = seqEvs([
+      turnStartEv(1),
+      userEv(REFLECT_TEXT),
+      asstEv([{ type: 'text', text: '完成' }]),
+    ])
+    const f = makeFakeSession(evs, { shape: 'old' })
+    const out = maskReflectTurn(f.session)
+    const maskEvents = f.session.events.filter((e) => isReflectMaskEvent(e))
+    check('v0.40 旧宿主形状 start/end 也能遮', out.masked === true && maskEvents.length === 1
+      && maskEvents[0].surfaceOp.start === evs[1].seq && maskEvents[0].surfaceOp.end === evs[2].seq && !Object.hasOwn(maskEvents[0].surfaceOp, 'startSeq'))
+  }
+
+  {
+    // 6d) 宿主无 replace 能力：两种形状都被拒 → 降级为现状（日志不变、不抛）
+    const evs = seqEvs([
+      turnStartEv(1),
+      userEv(REFLECT_TEXT),
+      asstEv([{ type: 'text', text: '完成' }]),
+    ])
+    const f = makeFakeSession(evs, { noReplace: true })
+    const before = f.session.events.length
+    const out = maskReflectTurn(f.session)
+    check('v0.40 无 replace 能力：降级不遮、日志不变、不抛', out.masked === false && f.session.events.length === before)
+  }
+
+  {
+    // 6e) 旧宿主没有 surface：降级
+    const out = maskReflectTurn({ append: () => {} })
+    check('v0.40 无 surface 的会话对象：降级不遮', out.masked === false)
+    check('v0.40 残缺 session（null/{}）不抛', maskReflectTurn(null).masked === false && maskReflectTurn({}).masked === false)
+  }
+
+  // 7) 配置开关默认开、类型校验
+  check('v0.40 CONFIG_DEFAULTS.maskReflect=true', CONFIG_DEFAULTS.maskReflect === true && factoryDefaultOf({ key: 'maskReflect' }) === true)
+  let bad40 = false
+  try { validateConfigUserLayer({ maskReflect: 'yes' }) } catch { bad40 = true }
+  let ok40 = true
+  try { validateConfigUserLayer({ maskReflect: false }) } catch { ok40 = false }
+  check('v0.40 maskReflect 布尔校验：非布尔拒绝、布尔放行', bad40 && ok40)
+
+  // 8) 落盘记录（横条提示兜底）：mark/read + 其它 mark 写回不丢字段
+  {
+    const ws40 = mkdtempSync(join(tmpdir(), 'mm-mask40-'))
+    try {
+      check('v0.40 遮蔽记录初始为空', readMaskedReflectTurns(ws40, 's-mask40').length === 0)
+      markMaskedReflectTurn(ws40, 's-mask40', 3)
+      markMaskedReflectTurn(ws40, 's-mask40', 3)
+      markMaskedReflectTurn(ws40, 's-mask40', 1)
+      check('v0.40 遮蔽记录去重升序', JSON.stringify(readMaskedReflectTurns(ws40, 's-mask40')) === '[1,3]')
+      markInjected(ws40, 's-mask40', ['mem-1'])
+      check('v0.40 其它 mark 写回不丢 maskedReflectTurns', JSON.stringify(readMaskedReflectTurns(ws40, 's-mask40')) === '[1,3]'
+        && readInjected(ws40, 's-mask40').includes('mem-1'))
+    } finally {
+      rmSync(ws40, { recursive: true, force: true })
+    }
+  }
+
+  // 9) turn-stopping 集成：sawReflect 收尾时遮蔽；maskReflect=false 时不遮；同 turn 重复触发幂等
+  const makeHookAgent = (id, cwd, evs) => {
+    const f = makeFakeSession(evs)
+    const session = {
+      header: { cwd, id },
+      get events() { return f.session.events },
+      get surface() { return f.session.surface },
+      append: (type, data, o) => f.session.append(type, data, o),
+    }
+    return { agent: { session }, fake: f }
+  }
+  {
+    const wsHook = mkdtempSync(join(tmpdir(), 'mm-maskhook-'))
+    const h = makeCtx()
+    await applyGateOff(h.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh' })
+    const stop40 = h.handlers['agent/turn-stopping']
+    const evs = seqEvs([
+      turnStartEv(4),
+      userEv(REFLECT_TEXT),
+      asstEv([toolCall('c1', 'memory_remember', '{"content":"A","project":"p","keywords":["a"],"importance":2}')]),
+      resultEv('c1'),
+      asstEv([{ type: 'text', text: '已记录' }]),
+    ])
+    const a1 = makeHookAgent('hook40-1', wsHook, evs)
+    stop40({ agent: a1.agent, turn: 4, signal: new AbortController().signal })
+    check('v0.40 钩子：反思轮收尾时自动遮蔽', a1.fake.session.events.some((e) => isReflectMaskEvent(e)))
+    check('v0.40 钩子：遮蔽 turn 落盘（横条提示数据源）', JSON.stringify(readMaskedReflectTurns(wsHook, 'hook40-1')) === '[4]')
+    const countAfter = a1.fake.session.events.length
+    stop40({ agent: a1.agent, turn: 4, signal: new AbortController().signal })
+    check('v0.40 钩子：同 turn 重复 turn-stopping 不重复遮蔽', a1.fake.session.events.length === countAfter)
+    rmSync(wsHook, { recursive: true, force: true })
+  }
+
+  {
+    const wsOff = mkdtempSync(join(tmpdir(), 'mm-maskoff-'))
+    const h = makeCtx()
+    await applyGateOff(h.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', maskReflect: false })
+    const stopOff = h.handlers['agent/turn-stopping']
+    const evs = seqEvs([turnStartEv(1), userEv(REFLECT_TEXT), asstEv([{ type: 'text', text: '完成' }])])
+    const f = makeHookAgent('hook40-off', wsOff, evs)
+    stopOff({ agent: f.agent, turn: 1, signal: new AbortController().signal })
+    check('v0.40 开关关闭：不遮蔽、不写落盘记录', !f.fake.session.events.some((e) => isReflectMaskEvent(e)) && readMaskedReflectTurns(wsOff, 'hook40-off').length === 0)
+    rmSync(wsOff, { recursive: true, force: true })
+  }
+}
+
 // 信任门隔离收尾（#64）：env 装回、临时 home 清掉。
 if (savedTestEnvHome === undefined) delete process.env.MEOW_MEMORY_HOME
 else process.env.MEOW_MEMORY_HOME = savedTestEnvHome

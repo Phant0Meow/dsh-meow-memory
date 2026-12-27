@@ -57,6 +57,7 @@ export function getPromptLang(): string {
 export const SLOTS = [
   'system-guide',
   'reflect',
+  'reflect-mask',
   'dream-header',
   'dream-atomic',
   'dream-topic',
@@ -73,6 +74,7 @@ export type SlotName = (typeof SLOTS)[number]
 /** 整段槽位的必需占位符（labels/tools 为键值格式，无槽位级占位符）。 */
 export const SLOT_PARAMS: Partial<Record<SlotName, readonly string[]>> = {
   reflect: ['projectList'],
+  'reflect-mask': ['calls'],
   'dream-header': ['timestamp', 'idx', 'total', 'roundKind'],
   'dream-topic': ['list'],
   'dream-project-summary': ['projects'],

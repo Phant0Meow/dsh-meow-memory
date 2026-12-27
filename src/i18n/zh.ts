@@ -19,6 +19,7 @@ export const zh: Record<UiKey, string> = {
   'fold.status.remembered': '{title} · 新增记忆 {n} 条',
   'fold.status.updated': '{title} · 已更新 {n} 条',
   'fold.status.nothing': '{title} · 无需记忆',
+  'fold.hint.masked': '为了省Token，反思轮文本不发给模型。',
 
   // ── 记忆注入横条 ──────────────────────────────────────────────────────────
   'inject.bar': '已注入记忆',
@@ -100,6 +101,8 @@ export const zh: Record<UiKey, string> = {
   'settings.field.profileMax.hint': '首轮注入的【关于你】+【关于user】合计条数上限：两层合并按重要性、同重要性按更新时间新→旧排序取前 N 条；0=全量（默认）。设计原则区不受影响；被截条目仍可用 memory_search 检索（显式传 level）',
   'settings.field.reflect.label': '自动反思',
   'settings.field.reflect.hint': '任务结束后自动回顾记忆',
+  'settings.field.maskReflect.label': '反思轮遮蔽（省 Token）',
+  'settings.field.maskReflect.hint': '反思轮结束后，把整轮内容从发给模型的上下文里遮掉，只留一句「记忆已更新如下」和 memory_remember / memory_update 的调用 JSON。完整内容仍在折叠横条里可看；用户插话过的轮次不遮；关闭后恢复旧行为（反思轮全文发给模型）',
   'settings.field.reinject.label': '压缩后重新注入记忆',
   'settings.field.reinject.hint': '上下文压缩落地后重新注入长期记忆块。装了第三方压缩插件（少量多次切刀，每刀都触发一次重注入）的用户建议关闭止损；代价是官方大压缩把记忆块压掉后也不会再补',
   'settings.field.reflectTurns.label': '反思触发轮数',

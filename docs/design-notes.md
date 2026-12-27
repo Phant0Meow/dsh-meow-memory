@@ -179,6 +179,21 @@ Housing the memory db inside the workspace is the product's core design (the wor
 
 ---
 
+## 16. Why mask a reflection turn once it ends (v0.40.0)
+
+Real-world stats (104 reflection turns across 42 sessions): one reflection turn averages ≈ 40k characters — ≈ 1.4k instruction, ≈ 23.5k model output (reasoning + prose), ≈ 16.5k tool results, mostly file reads, shell commands and edits. None of that is useful to later conversation, yet it is re-sent with every subsequent message. So at the **end** of a reflection turn we hide the whole turn from the model-visible surface, keeping only a short note (header "【记忆反思任务触发】" + "记忆已更新如下：" + the successful `memory_remember` / `memory_update` call JSON).
+
+- **Mechanism = the host's official surface `replace`**: a session is an append-only event log, and the model-visible history (`session.deriveMessages()`) is the log's surface projection. Appending a replacement `user/message` with `surfaceOp: { op:'replace', startSeq, endSeq }` shadows the turn's contiguous surface-node range — the same validation the official compaction summary uses. The raw events stay untouched in the log and in the UI (the UI only renders `append`-origin nodes; the full content is still viewable in the fold bubble); only the boundary messages sent to the model change.
+- **Timing = the moment the reflection turn ends** (`turn-stopping`, `sawReflect` branch): while the turn runs the model still needs the full context at every step; at turn end all output is in the log and the next prompt (queued or freshly typed) has not been assembled yet. Old sessions are not back-scanned: earlier turns keep being sent as-is, preserving KV-cache stability.
+- **Only the turn's own contiguous runs are hidden**: the reflection instruction, every `assistant/message` and `tool/result` of the turn, any other meow-memory message in the turn, and host `runtime-context` snapshots (after being shadowed the host notices and re-emits them on the next step). `system/message` (system-prompt updates), `developer/message` (tool-registry changes), other plugins' injected `user/message` (agent-instructions / time-context / user-approval) and replacement nodes such as compaction summaries are **never hidden, and they split the run** (a turn may become several segments with several replacement notes). **Turns where the user interjected are skipped entirely** — real Q&A is mixed in.
+- **Only memory tool calls are kept**: the call JSON of `memory_remember` / `memory_update` (arguments verbatim; in PTC mode taken from `tool/ptc-dispatch`'s `arguments`). Failed calls (`isError`) are dropped; when nothing succeeded the note says there were no additions or updates. Every other tool call and result, all reasoning and prose, and the instruction itself are discarded. Keeping the memory calls is what lets the model still see "where the last reflection was" and what it wrote (dream's second-pass consolidation depends on it).
+- **Stability**: the note is rendered once, at masking time (prompt slot `reflect-mask`, three languages), and then persisted as a log event — reboots, hot reloads, plugin upgrades or prompt edits never change the bytes already written. KV-cache friendly: only the prefix after the masked position changes.
+- **Capability probing and fallback**: newer hosts expect `{ op:'replace', startSeq, endSeq }` (0.2.x / 0.3.x), older ones `{ op:'replace', start, end }` (0.1.x) — we try them in turn; validation failures happen before the log is touched. If both are refused (no surface `replace` support) we give up and keep the old behaviour for this and later turns. Hosts whose session object has no `surface` degrade the same way. The `maskReflect` switch defaults to on and is read live.
+- **Reflection only**: dream turns stay untouched (long multi-group tasks sharing one turn).
+- **Fold-bar hint**: `GET /meow-memory/masked-reflects?sessionId=` returns the masked turn numbers for a session (scanned live from the session log when available, falling back to the `sessions/<id>.json` record written at masking time). The fold bar shows "为了省Token，反思轮文本不发给模型。".
+
+---
+
 ## See also
 
 - [Tool reference](tool-reference.md) — the seven tools' parameters and returns

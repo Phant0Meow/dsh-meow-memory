@@ -53,9 +53,10 @@ import {
   shortSessionId,
   type DreamConfig,
 } from './dream.js'
-import { buildHitInjection, buildInjection, buildReinjection, clearReinjectPending, isReinjectPending, markAccessed, markReinjectPending, markSearched, readProjectQueried, readSeen, readInjected, releaseSeen } from './inject.js'
+import { buildHitInjection, buildInjection, buildReinjection, clearReinjectPending, isReinjectPending, markAccessed, markMaskedReflectTurn, markReinjectPending, markSearched, readMaskedReflectTurns, readProjectQueried, readSeen, readInjected, releaseSeen } from './inject.js'
 import { migrateLegacy } from './migrate.js'
 import { buildReflectMessage, consecutiveToolSteps, PLUGIN_SOURCE, REFLECT_MARKER, scanTurn } from './reflect.js'
+import { isReflectMaskEvent, maskReflectTurn, maskedReflectTurnsOf } from './reflect-mask.js'
 import { isMeowSource, isMeowTaskMessage } from './source.js'
 import { registerMemoryTools, setMemoryToolGate } from './tools.js'
 import { authGateLazy } from './auth-gate.js'
@@ -247,6 +248,9 @@ const config = z.object({
   profileMax: z.number().min(0).max(500).default(0),
   /** 是否在 ReAct 任务结束后自动注入反思。 */
   reflect: z.boolean().default(true),
+  /** v0.40.0：反思轮结束后是否把整轮内容从模型可见上下文里遮掉（只留简短说明 +
+   *  memory_remember/memory_update 调用 JSON），省 token。默认开；关闭 = 旧行为。 */
+  maskReflect: z.boolean().default(true),
   /** 单任务内连续工具 step 达到该值才在结束时触发反思（用户拍板：react ≥7 轮）。
    *  #149：上限 50 → 500。现场开发环境一个 turn 动辄上百次工具调用，50 顶格时仍有
    *  三成多的 turn 会触发反思；只放宽可配范围，默认值 7 不变。 */
@@ -374,6 +378,7 @@ export function validateConfigUserLayer(value: unknown): void {
   reqNum('titleMax')
   reqNum('profileMax')
   reqBool('reflect')
+  reqBool('maskReflect')
   reqBool('reinject')
   reqNum('reflectTurns')
   reqBool('autoMigrate')
@@ -482,6 +487,8 @@ interface ResolvedConfig {
   /** 首轮画像条数上限（soul+user 合并池截 top N；0=全量）。注入期消费（首轮+重注入）。 */
   profileMax: number
   reflect: boolean
+  /** v0.40.0：反思轮结束后是否遮蔽整轮内容（默认开）。turn-stopping 消费；热生效。 */
+  maskReflect: boolean
   /** #127：compaction 落地后是否重注入（默认开）。compaction/end 门控消费；热生效。 */
   reinject: boolean
   reflectTurns: number
@@ -516,6 +523,7 @@ function resolveConfig(config: unknown): ResolvedConfig {
       ? Math.max(0, Math.round(c.profileMax))
       : 0,
     reflect: c.reflect ?? true,
+    maskReflect: c.maskReflect ?? true,
     reinject: c.reinject ?? true,
     reflectTurns: c.reflectTurns ?? 7,
     autoMigrate: c.autoMigrate ?? true,
@@ -844,7 +852,7 @@ const SETTINGS_SOURCE_WAIT_MS = 250
 // 注册期消费的字段（projectDir/homeDir/enabled/delegate.modelSpec + setPromptLang 的
 // 启动调用）保持冻结：热改需要 dispose+重入，设置页按「需重载」语义对待（#26 同口径）。
 
-const LIVE_CONFIG_KEYS = ['hitTopK', 'hitStopwords', 'titleMax', 'reflect', 'reinject', 'reflectTurns', 'autoMigrate', 'promptLang', 'disabledWorkspaces'] as const
+const LIVE_CONFIG_KEYS = ['hitTopK', 'hitStopwords', 'titleMax', 'reflect', 'maskReflect', 'reinject', 'reflectTurns', 'autoMigrate', 'promptLang', 'disabledWorkspaces'] as const
 const LIVE_DREAM_KEYS = ['enabled', 'idleMinutes', 'suppressWindows', 'suppressLeadMinutes', 'checkMinutes', 'timeZone', 'rulesReviewDays', 'showIcons'] as const
 
 /** 工作区是否在停用名单（归一后精确匹配）。导出供测试直调。 */
@@ -1579,6 +1587,9 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           content?: Array<{ type?: string; text?: string }>
         } | undefined
         const src = data?.source
+        // v0.40.0 反思轮遮蔽替换说明（surface replace 的 meow 消息）：不是任务消息、
+        // 不刷新窗口活跃度、不参与任何门控记账（turnHadMessage 已在上一行记过，无碍）。
+        if (isMeowSource(src) && (src as { mask?: unknown } | undefined)?.mask === 'reflect') return
         // #138：真用户插话 = 本轮归属权交还用户。立刻解除插件轮身份、清步数与熔断
         // 状态：此后这一步之后的所有工具步都属于用户任务，不该按整理轮的预算熔断。
         if (src?.kind === 'user') {
@@ -2154,6 +2165,26 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     if (sawReflect) {
       reflectQueuedTurn.delete(sidTs) // 本 turn 已反思过（含反思轮自身结束）：排队痕迹用完即清
       reflectDeferred.delete(sidTs) // 欠的反思真跑过了：清账（#145）
+      // v0.40.0 反思轮遮蔽：收尾这一拍（所有产出已落日志、下一条 prompt 还没开始拼）
+      // 把整轮内容从模型可见 surface 遮掉，只留简短说明（抬头 + 记忆工具调用）。
+      // 只遮反思轮（dream 分支在上方已处理）。开关默认开、热读；失败/旧宿主降级为现状。
+      if (resolved.maskReflect) {
+        try {
+          const outcome = maskReflectTurn(agent.session)
+          if (outcome.masked) {
+            ctx.logger.info(`meow-memory: reflect turn masked sid=${shortSessionId(sidTs)} turn=${outcome.turn ?? '?'} segments=${outcome.segments}`)
+            if (outcome.turn !== undefined) {
+              try {
+                markMaskedReflectTurn(ws, sidTs, outcome.turn, resolved.projectDir)
+              } catch { /* 落盘失败只影响横条提示，不阻塞 */ }
+            }
+          }
+        } catch (e) {
+          try {
+            ctx.logger.warn(`meow-memory: reflect mask failed（已忽略）: ${e instanceof Error ? e.message : String(e)}`)
+          } catch { /* 日志失败不阻塞 */ }
+        }
+      }
       return
     }
     // 本 turn 已经排过一条（followup 排在 next-turn，事件流里还看不见）→ 不再重复排（issue #19）
@@ -2655,7 +2686,52 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
           })()
         }),
       })
-      ctx.logger.info('meow-memory: dreamed-sessions snapshot + dream-events SSE + skip-dreams routes registered (behind auth gate)')
+      // v0.40.0 反思轮遮蔽：按会话返回已遮蔽的 turn 号（折叠横条提示「为了省Token，
+      // 反思轮文本不发给模型」的数据源）。优先从活会话日志现算（权威，重启/热重载后
+      // 同样成立）；会话不在内存时回落读 sessions/<id>.json 的落盘记录（遮蔽时记的）。
+      registerOne({
+        kind: 'exact',
+        path: '/meow-memory/masked-reflects',
+        handler: gated((req, res) => {
+          void (async () => {
+            try {
+              let sessionId = ''
+              const rawUrl = (req as { url?: unknown }).url
+              try {
+                sessionId = new URL(typeof rawUrl === 'string' ? rawUrl : '', 'http://localhost').searchParams.get('sessionId') ?? ''
+              } catch {
+                sessionId = ''
+              }
+              if (sessionId.length === 0) return writeJson(res, 400, { ok: false, error: 'sessionId required' })
+              let turns: number[] = []
+              try {
+                const sessionsSvc = (ctx as { get?: (name: string) => unknown }).get?.('sessions') as { get?: (id: string) => unknown } | undefined
+                const live = typeof sessionsSvc?.get === 'function' ? sessionsSvc.get(sessionId) : undefined
+                if (live !== undefined && live !== null) {
+                  const evs = sessionEventsOf(live as never)
+                  if (evs.length > 0) turns = maskedReflectTurnsOf(evs)
+                } else {
+                  const liveAgent = getLiveAgent(sessionId) as { session?: unknown } | undefined
+                  if (liveAgent?.session !== undefined && liveAgent.session !== null) {
+                    const evs = sessionEventsOf(liveAgent.session as never)
+                    if (evs.length > 0) turns = maskedReflectTurnsOf(evs)
+                  }
+                }
+              } catch { /* 落到文件兜底 */ }
+              if (turns.length === 0) {
+                try {
+                  const ws = await resolveWorkspaceForSession(ctx, sessionId)
+                  if (ws !== null) turns = readMaskedReflectTurns(ws, sessionId, resolved.projectDir)
+                } catch { /* 读文件失败按无遮蔽处理 */ }
+              }
+              return writeJson(res, 200, { turns })
+            } catch (e) {
+              writeJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
+            }
+          })()
+        }),
+      })
+      ctx.logger.info('meow-memory: dreamed-sessions snapshot + dream-events SSE + skip-dreams + masked-reflects routes registered (behind auth gate)')
       return
     }
     if (attempt < 20) {
@@ -2872,8 +2948,9 @@ export { parseModelSpec, REFLECT_DELEGATE_MARKER, REFLECT_DONE_DELEGATE_MARKER, 
 export { collectDreamStates, collectMemoryScopes, invalidateDreamSnapshot, invalidateScopeSnapshot, headerOf, DreamStateBroadcast, type PersistedSessionLike } from './dream-signal.js'
 export { MemoryDb, memoryDbPath, getDb, closeAllDbs, backupMemoryDb, DB_IDLE_TTL_MS, sweepIdleDbs, withTempDb, openDbCount, LEVELS, newId, PROJECT_SUBCATEGORIES, projectList, projectCovers, projectLabel, relativeTime, isGlobalProject, isGlobalScope, globalProjectMarker, GLOBAL_PROJECT_CANON, GLOBAL_PROJECT_CANON_EN } from './db.js'
 export { migrateLegacy } from './migrate.js'
-export { buildHitInjection, buildInjection, buildReinjection, buildProjectSectionText, readSeen, markSearched, markAccessed, readInjected, markInjected, markProjectQueried, readProjectQueried, markWritten, readWritten, markReinjectPending, clearReinjectPending, isReinjectPending, MAX_REINJECT_PROJECTS, MAX_REINJECT_WRITTEN, sessionsFile, getCurrentProject, setCurrentProject, releaseSeen } from './inject.js'
+export { buildHitInjection, buildInjection, buildReinjection, buildProjectSectionText, readSeen, markSearched, markAccessed, readInjected, markInjected, markProjectQueried, readProjectQueried, markWritten, readWritten, markReinjectPending, clearReinjectPending, isReinjectPending, markMaskedReflectTurn, readMaskedReflectTurns, MAX_REINJECT_PROJECTS, MAX_REINJECT_WRITTEN, sessionsFile, getCurrentProject, setCurrentProject, releaseSeen } from './inject.js'
 export { buildReflectMessage, consecutiveToolSteps, scanTurn } from './reflect.js'
+export { isReflectMaskEvent, planReflectMask, collectMemoryCalls, buildReflectMaskText, maskReflectTurn, maskedReflectTurnsOf } from './reflect-mask.js'
 export { tokenize, stemEn, search, findSimilar, topicDrift, recencyWeight, decayWeight, ACCESS_WEIGHT } from './bm25.js'
 export { fillTemplate, keyedValue, resolveSlotText, setPromptLang, getPromptLang, DEFAULT_LANG, SLOTS } from './prompt-loader.js'
 export { DEFAULT_HOME_DIR, activeHomeDir, setActiveHomeDir, dshHomeDir, pluginRootDir, homeDirPresets, resolveHomeDir, switchHomeDir, type HomeDirSwitch } from './home-dir.js'

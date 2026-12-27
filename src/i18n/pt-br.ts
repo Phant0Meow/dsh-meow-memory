@@ -21,6 +21,7 @@ export const ptBr: Record<UiKey, string> = {
   'fold.status.remembered': '{title} · {n} memórias adicionadas',
   'fold.status.updated': '{title} · {n} atualizadas',
   'fold.status.nothing': '{title} · nada a guardar',
+  'fold.hint.masked': 'Para economizar tokens, o texto da rodada de reflexão não é enviado ao modelo.',
 
   // ── barras de injeção de memória ──────────────────────────────────────────
   'inject.bar': 'Memória injetada',
@@ -102,6 +103,8 @@ export const ptBr: Record<UiKey, string> = {
   'settings.field.profileMax.hint': 'Limita o número combinado de entradas de soul + user injetadas na primeira rodada: as duas camadas são ordenadas por importância e, em caso de empate, pela hora de atualização (mais recente primeiro), mantendo as N primeiras; 0 = ilimitado (padrão). A seção de princípios de design não é afetada; entradas cortadas continuam acessíveis via memory_search (informe level explicitamente)',
   'settings.field.reflect.label': 'Reflexão automática',
   'settings.field.reflect.hint': 'Revisa a memória automaticamente quando a tarefa termina',
+  'settings.field.maskReflect.label': 'Mascarar rodadas de reflexão (economizar tokens)',
+  'settings.field.maskReflect.hint': 'Depois que uma rodada de reflexão termina, todo o conteúdo dela é ocultado do contexto enviado ao modelo; fica apenas uma nota curta "memórias atualizadas" com o JSON das chamadas memory_remember / memory_update. O conteúdo completo continua visível na barra de recolhimento. Rodadas em que o usuário interveio nunca são mascaradas. Desative para restaurar o comportamento antigo (a rodada completa vai para o modelo)',
   'settings.field.reinject.label': 'Reinjetar memória após compactação',
   'settings.field.reinject.hint': 'Reinjeta o bloco de memória de longo prazo depois que a compactação do contexto é aplicada. Desative para conter o desperdício quando um compactador de terceiros corta com frequência (cada corte disparava uma reinjeção completa); note que uma compactação grande oficial também não restaurará mais o bloco',
   'settings.field.reflectTurns.label': 'Rodadas para disparar a reflexão',

@@ -47,6 +47,7 @@
 - time.hours: {n} 小时前
 - time.days: {n} 天前
 - reflect.noProjects: （暂无）
+- reflect.maskNone: （本轮没有新增或更新记忆）
 - remember.error.content: memory_remember: content 参数必填，请补充要记住的内容后重试
 - remember.error.project: memory_remember: project 参数必填——全局信息填"{global}"，具体项目填项目名（多个项目用英文逗号分隔），请补充后重试
 - remember.error.keywords: memory_remember: keywords 参数必填——请总结 8-13 个内容关键词供检索（不要用项目名当关键词），请补充后重试

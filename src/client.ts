@@ -688,7 +688,8 @@ function sameFoldState(a: FoldViewState, b: FoldViewState): boolean {
     const x = a.groups[i]
     const y = b.groups[i]
     if (x.id !== y.id || x.variant !== y.variant || x.status !== y.status || x.rememberCount !== y.rememberCount
-      || x.updateCount !== y.updateCount || x.turn !== y.turn || !sameValues(x.keys, y.keys)) return false
+      || x.updateCount !== y.updateCount || x.turn !== y.turn || (x.masked === true) !== (y.masked === true)
+      || !sameValues(x.keys, y.keys)) return false
   }
   for (let i = 0; i < a.injGroups.length; i++) {
     const x = a.injGroups[i]
@@ -859,9 +860,78 @@ export function MemoryFoldDock(props: {
         : undefined)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [injExpanded, setInjExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const groups = useMemo(() => computeFoldGroups(snapshot as never), [snapshot])
+  // v0.40.0：已遮蔽的反思轮 turn 号（host `/meow-memory/masked-reflects` 返回）——
+  // 只给横条加「为了省Token，反思轮文本不发给模型」提示，不改折叠范围。
+  const [maskedTurns, setMaskedTurns] = useState<ReadonlySet<number>>(() => new Set())
+  const groups = useMemo(() => computeFoldGroups(snapshot as never, maskedTurns), [snapshot, maskedTurns])
   const injGroups = useMemo(() => computeInjectionGroups(snapshot as never), [snapshot])
   const memTurns = useMemo(() => memoryTurnNumbers(snapshot as never), [snapshot])
+  const maskedRef = useRef(maskedTurns)
+  maskedRef.current = maskedTurns
+  const maskSidRef = useRef<string | null>(null)
+  const maskLookup = useRef<{ turn: number; attempts: number; timer: number | undefined }>({ turn: -1, attempts: 0, timer: undefined })
+  // 只在「最新一个反思轮不是进行中、且还不知道它已遮蔽」时向 host 查一次（失败有界重试）。
+  // 会话 id 取祖先 DOM 的 data-conversation-session（旧宿主没有该属性则静默不显示提示）。
+  useEffect(() => {
+    if (typeof fetch !== 'function') return
+    const reflectGroups = groups.filter((g) => g.variant === 'reflect' && typeof g.turn === 'number')
+    if (reflectGroups.length === 0) return
+    const latest = reflectGroups.reduce((a, b) => ((b.turn as number) > (a.turn as number) ? b : a))
+    const turn = latest.turn as number
+    if (latest.status === 'running') return
+    const root = sentinelRef.current?.closest<HTMLElement>('[data-conversation-scroll]')
+    const sid = root?.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') ?? null
+    if (sid === null || sid.length === 0) return
+    const sameSession = maskSidRef.current === sid
+    if (!sameSession) {
+      maskSidRef.current = sid
+      maskLookup.current = { turn: -1, attempts: 0, timer: undefined }
+      if (maskedRef.current.size > 0) setMaskedTurns(new Set())
+    }
+    const known = sameSession ? maskedRef.current : new Set<number>()
+    if (known.has(turn)) return
+    const lookup = maskLookup.current
+    if (lookup.turn !== turn) {
+      lookup.turn = turn
+      lookup.attempts = 0
+    }
+    if (lookup.attempts >= 3) return
+    let cancelled = false
+    const run = (): void => {
+      lookup.attempts += 1
+      void (async () => {
+        try {
+          const response = await fetch(`/meow-memory/masked-reflects?sessionId=${encodeURIComponent(sid)}`, { cache: 'no-store' })
+          if (!response.ok || cancelled) return
+          const data = await response.json() as { turns?: unknown }
+          const turns = Array.isArray(data.turns) ? data.turns.filter((t): t is number => typeof t === 'number') : []
+          if (turns.length > 0) {
+            setMaskedTurns((prev) => {
+              let changed = false
+              const next = new Set(prev)
+              for (const t of turns) if (!next.has(t)) { next.add(t); changed = true }
+              return changed ? next : prev
+            })
+            return
+          }
+        } catch { /* 路由不可用（旧宿主/未就绪）：不显示提示，不影响折叠 */ }
+        if (!cancelled && lookup.attempts < 3) {
+          lookup.timer = window.setTimeout(run, 1500)
+        }
+      })()
+    }
+    if (lookup.timer !== undefined) window.clearTimeout(lookup.timer)
+    lookup.timer = window.setTimeout(run, 400)
+    return () => {
+      cancelled = true
+      if (lookup.timer !== undefined) {
+        window.clearTimeout(lookup.timer)
+        lookup.timer = undefined
+      }
+    }
+    // 依赖只有快照：group 由 snapshot+maskedTurns 备忘推导，状态更新无需重查。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot])
   const toggle = useCallback((id: string): void => {
     setExpanded((prev) => {
       const next = new Set(prev)

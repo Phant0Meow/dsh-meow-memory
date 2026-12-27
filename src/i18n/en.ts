@@ -30,6 +30,7 @@ export const en: Record<UiKey, string> = {
   'fold.status.remembered': '{title} · {n} memories added',
   'fold.status.updated': '{title} · {n} updated',
   'fold.status.nothing': '{title} · nothing to save',
+  'fold.hint.masked': "To save tokens, the reflection turn's text is not sent to the model.",
 
   // ── memory injection bars ─────────────────────────────────────────────────
   'inject.bar': 'Memory injected',
@@ -111,6 +112,8 @@ export const en: Record<UiKey, string> = {
   'settings.field.profileMax.hint': 'Caps the combined number of soul + user entries injected on the first turn: both layers are ranked by importance, then by update time (newest first), keeping the top N; 0 = unlimited (default). The design-principles section is unaffected; trimmed entries stay reachable via memory_search (pass level explicitly)',
   'settings.field.reflect.label': 'Automatic reflection',
   'settings.field.reflect.hint': 'Review memory automatically after a task ends',
+  'settings.field.maskReflect.label': 'Mask reflection turns (save tokens)',
+  'settings.field.maskReflect.hint': "After a reflection turn ends, its whole content is hidden from the context sent to the model; only a short 'memories updated' note with the memory_remember / memory_update call JSON stays. The full content is still viewable in the fold bar. Turns where the user interjected are never masked. Turn this off to restore the old behavior (the full reflection turn is sent to the model)",
   'settings.field.reinject.label': 'Re-inject memory after compaction',
   'settings.field.reinject.hint': 'Re-injects the long-term memory block after context compaction lands. Turn off to stop the bleeding when a third-party compactor cuts frequently (each cut triggered one full re-injection); note that a large official compaction will then also no longer restore the block',
   'settings.field.reflectTurns.label': 'Reflection trigger turns',

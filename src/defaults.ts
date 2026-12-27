@@ -30,6 +30,9 @@ export const CONFIG_DEFAULTS = {
   /** 首轮画像条数上限（soul+user 合并池按 importance→新近度截 top N；0=全量）。 */
   profileMax: 0,
   reflect: true,
+  /** v0.40.0：反思轮结束后把整轮内容从模型可见上下文里遮掉（只留抬头 + 记忆工具调用），
+   *  省 token。默认开，可关（关闭 = 行为回到旧版：反思轮全文照发）。 */
+  maskReflect: true,
   /** #127：上下文压缩落地后是否重新注入记忆块（默认开）。关闭 = 第三方高频压缩插件
    *  的止损旋钮；代价是官方大压缩压掉记忆块后也不再补（设置页 hint 写明）。 */
   reinject: true,

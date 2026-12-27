@@ -17,6 +17,7 @@ export const UI_KEYS = [
   'fold.status.remembered',
   'fold.status.updated',
   'fold.status.nothing',
+  'fold.hint.masked',
   // memory injection bars
   'inject.bar',
   'inject.kind.first',
@@ -97,6 +98,8 @@ export const UI_KEYS = [
   'settings.field.profileMax.hint',
   'settings.field.reflect.label',
   'settings.field.reflect.hint',
+  'settings.field.maskReflect.label',
+  'settings.field.maskReflect.hint',
   'settings.field.reinject.label',
   'settings.field.reinject.hint',
   'settings.field.reflectTurns.label',

@@ -60,6 +60,9 @@ export interface FoldGroup {
   /** 该组所在 turn 号（#53/#58/#72）：0.2.x 上锚点节点可能不渲染（被排除出可见
    *  流的旧格式 context），DOM 侧按 turn 回退落横条。 */
   readonly turn?: number
+  /** v0.40.0：该反思轮已被遮蔽（整轮内容已从模型可见 surface 上遮掉，模型只看得到
+   *  简短说明 + 记忆工具调用 JSON）。横条据此加一行提示。 */
+  readonly masked?: boolean
 }
 
 interface ContextLike {
@@ -200,9 +203,11 @@ function chatKeyOrder(snapshot: ConversationSnapshot): string[] {
 /**
  * 从会话快照计算全部可折叠组。
  * @param snapshot - 会话快照（dock 组件收到的 point-in-time 快照）。
+ * @param maskedTurns - 已遮蔽的反思轮 turn 号集合（host `/meow-memory/masked-reflects`
+ *   返回；缺省=都不标。只影响横条提示与 group.masked，不影响折叠范围/计数/状态）。
  * @returns 按渲染顺序排列的折叠组。
  */
-export function computeFoldGroups(snapshot: ConversationSnapshot): FoldGroup[] {
+export function computeFoldGroups(snapshot: ConversationSnapshot, maskedTurns?: ReadonlySet<number>): FoldGroup[] {
   // fail-closed：宿主快照形状变化（如旧/新 dsh 前端 chat 缺失）时降级为不折叠，
   // 绝不抛错炸掉 dock（官方 issue #2 turnOf 同类无保护读教训）。
   if (snapshot?.chat === undefined) return []
@@ -278,7 +283,16 @@ export function computeFoldGroups(snapshot: ConversationSnapshot): FoldGroup[] {
         else if (data.status === 'interrupted' && status !== 'running') status = 'interrupted'
       }
     }
-    groups.push({ id: anchor.key, variant: anchor.variant, keys, rememberCount: counts.remember, updateCount: counts.update, status, turn: anchor.turn })
+    groups.push({
+      id: anchor.key,
+      variant: anchor.variant,
+      keys,
+      rememberCount: counts.remember,
+      updateCount: counts.update,
+      status,
+      turn: anchor.turn,
+      masked: anchor.variant === 'reflect' && maskedTurns !== undefined && maskedTurns.has(anchor.turn),
+    })
   }
   return groups
 }
@@ -315,14 +329,16 @@ export function memoryTurnNumbers(snapshot: ConversationSnapshot): ReadonlySet<n
 export function foldLabel(group: FoldGroup, expanded: boolean): string {
   const arrow = expanded ? '▾' : '▸'
   const title = t(group.variant === 'dream' ? 'fold.title.dream' : 'fold.title.reflect')
+  let base: string
   if (group.status === 'running') {
     const hint = group.variant === 'dream' ? t('fold.hint.running') : ''
-    return `${arrow} ${t('fold.status.running', { title })}${hint}`
-  }
-  if (group.status === 'interrupted') return `${arrow} ${t('fold.status.interrupted', { title })}`
-  if (group.rememberCount > 0) return `${arrow} ${t('fold.status.remembered', { title, n: group.rememberCount })}`
-  if (group.updateCount > 0) return `${arrow} ${t('fold.status.updated', { title, n: group.updateCount })}`
-  return `${arrow} ${t('fold.status.nothing', { title })}`
+    base = `${arrow} ${t('fold.status.running', { title })}${hint}`
+  } else if (group.status === 'interrupted') base = `${arrow} ${t('fold.status.interrupted', { title })}`
+  else if (group.rememberCount > 0) base = `${arrow} ${t('fold.status.remembered', { title, n: group.rememberCount })}`
+  else if (group.updateCount > 0) base = `${arrow} ${t('fold.status.updated', { title, n: group.updateCount })}`
+  else base = `${arrow} ${t('fold.status.nothing', { title })}`
+  // v0.40.0：已遮蔽的反思轮在横条上注明——模型看不到原文，只看到简短说明 + 记忆工具调用
+  return group.masked === true ? `${base} · ${t('fold.hint.masked')}` : base
 }
 
 /** 工具参数字段跨宿主形态容错（#86-②）：客户端投影用 argsRaw，assistant wire

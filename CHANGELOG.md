@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.40.0 (2026-12-27)
+
+### 新增：反思轮结束后遮蔽整轮内容（省 token）
+
+- 真机统计（42 个会话 104 个反思轮）：一个反思轮平均约 4 万字符（指令约 1.4K、模型输出约 23.5K、工具结果约 16.5K），全是思考、发言、读文件/跑命令/编辑，后续对话用不上却每条消息都重发一次。现在反思轮**收尾时**把整轮从发给模型的上下文里遮掉，只留一条简短说明：「【记忆反思任务触发】」+「记忆已更新如下：」+ 本轮成功落库的 `memory_remember` / `memory_update` 调用 JSON（失败调用不进清单；没有成功调用时写「本轮没有新增或更新记忆」）。思考文本、发言、其它工具调用与结果、整理指令本身全部不再发给模型。
+- 机制是宿主官方的 surface `replace`（与官方压缩摘要同一套校验）：在 `turn-stopping` 的 `sawReflect` 分支追加一条带 `surfaceOp` 的 `user/message` 替换事件，把本轮在 surface 上的连续节点段顶掉。会话事件日志与界面里的完整内容**一条不动**（界面只渲染 append 来历的节点，折叠横条照旧可展开看）；只有发给模型的边界消息变了。反思轮运行期间模型每一步仍看到完整上下文，收尾那拍才遮——下一条 prompt（队列或现输入）还没开始拼。
+- 只遮「本轮归属」的连续段：反思指令、本轮所有 `assistant/message` 与 `tool/result`、本插件在本轮的其他消息、宿主 runtime-context 快照（挡住后宿主检测到被替换，下一步自动重发）。`system/message`（系统提示更新）、`developer/message`（工具注册表变更）、别的插件注入的 `user/message`（agent-instructions / time-context / user-approval）、压缩摘要等替换节点**不遮，且会把连续段切断**（一个轮次可能拆成多段、追加多条替换说明）。**用户插话过的轮次整轮不遮**（里面混着真实问答）。
+- 兼容两种工具形态：顶层调用的 `tool-call` 块 + `tool/result` 判失败（`isError`）；PTC 形态从 `tool/ptc-dispatch` 落定事件的 `name` / `arguments` / `isError` 取（子调用不进 surface，但参数与结果都有）。
+- 稳定性 / 兼容性：替换说明只在遮蔽那一刻生成一次（新 prompt 槽位 `reflect-mask`，zh/en/pt-br 三语外置），之后作为日志事件永久落盘——重启、热重载、插件升级、改文案都不会改变已写入的字节；被遮位置之前的前缀不变，KV 缓存友好。宿主 `replace` 形状新版 `{ op:'replace', startSeq, endSeq }`（0.2.x/0.3.x）先试，旧版 `{ op:'replace', start, end }`（0.1.x）兜底；校验失败发生在写入日志前（日志不变），两种都被拒（宿主无 replace 能力）或无 `surface` 时自动降级为旧行为，绝不抛错。**只遮反思轮，dream 保持原样；旧会话不回扫**（只遮收尾那一刻的轮次）。
+- 设置页新增开关「反思轮遮蔽（省 Token）」（`maskReflect`，默认开，热生效，三语文案）；关掉后恢复旧行为（反思轮全文照发）。
+- 折叠横条提示：新增接口 `GET /meow-memory/masked-reflects?sessionId=` 按会话返回已遮蔽的 turn 号（优先从活会话日志现算；会话不在内存时回落读 `.dsh-meow/sessions/<id>.json` 的落盘记录——遮蔽时顺手记一笔 `maskedReflectTurns`，复用既有会话文件，其它 mark 写回不丢字段）。横条据此在文案末尾加一行「为了省Token，反思轮文本不发给模型。」（三语跟随界面语言）。
+- 测试：`test.mjs` 新增 v0.40 段（纯函数 / PTC / 失败调用 / 外来节点切段 / 用户插话跳过 / 模拟宿主 surface 的新旧形状与无 replace 降级 / 幂等 / 落盘记录 / `turn-stopping` 钩子集成与开关关闭）+ `tests/client-fold.mjs` 新增遮蔽提示 5 项；文档：README（三语）、配置参考 / configuration-reference、设计说明 / design-notes 同步。
+
 ## v0.39.0 (2026-12-27)
 
 ### 变更：首轮也跑关键词命中（先首轮注入，再关键词命中）

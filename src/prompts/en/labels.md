@@ -47,6 +47,7 @@
 - time.hours: {n} h ago
 - time.days: {n} d ago
 - reflect.noProjects: (none yet)
+- reflect.maskNone: (no memories were added or updated in this turn)
 - remember.error.content: memory_remember: content is required — add what you want remembered and try again
 - remember.error.project: memory_remember: project is required — use "{global}" for globally applicable information, or the project name (comma-separate several projects) — add it and try again
 - remember.error.keywords: memory_remember: keywords is required — give 8-13 content keywords for retrieval (don't use the project name as a keyword) — add them and try again

@@ -16,7 +16,12 @@ import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
-    'plugin:meow-memory': { kind: 'plugin:meow-memory' } & ContextFormed
+    'plugin:meow-memory': {
+      kind: 'plugin:meow-memory'
+      /** 反思轮遮蔽的替换说明（v0.40.0）：surface `replace` 事件上带这个标记，
+       *  与普通快照/通知区分（它们都是 `form` 形态，遮蔽消息没有 form）。 */
+      mask?: 'reflect'
+    } & ContextFormed
   }
 }
 

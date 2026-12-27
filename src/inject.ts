@@ -58,6 +58,9 @@ export interface SessionSeen {
   reinjectPending: boolean
   /** 当前 project 锚定（最近一次带 project 参数的 memory 工具调用）：命中检索限定"全局+当前项目"。 */
   currentProject: string | null
+  /** v0.40.0：已遮蔽（surface replace）的反思轮 turn 号——折叠横条提示「为了省Token，
+   *  反思轮文本不发给模型」的数据源（会话非活跃时 host 路由读不到日志，用这份落盘记录兜底）。 */
+  maskedReflectTurns: number[]
 }
 
 /** projectsQueried 保留上限：压缩重注入的项目全景个数上限（防极端会话注入膨胀）。 */
@@ -78,9 +81,10 @@ function readSeenFile(workspace: string, sessionId: string, dir: string): Sessio
       projectsQueried: Array.isArray(parsed.projectsQueried) ? parsed.projectsQueried.filter((x): x is string => typeof x === 'string') : [],
       reinjectPending: parsed.reinjectPending === true,
       currentProject: typeof parsed.currentProject === 'string' && parsed.currentProject.length > 0 ? parsed.currentProject : null,
+      maskedReflectTurns: Array.isArray(parsed.maskedReflectTurns) ? parsed.maskedReflectTurns.filter((x): x is number => typeof x === 'number' && Number.isSafeInteger(x)) : [],
     }
   } catch {
-    return { injected: [], searched: [], accessed: [], written: [], projectsQueried: [], reinjectPending: false, currentProject: null }
+    return { injected: [], searched: [], accessed: [], written: [], projectsQueried: [], reinjectPending: false, currentProject: null, maskedReflectTurns: [] }
   }
 }
 
@@ -96,12 +100,29 @@ function writeSeenFile(workspace: string, sessionId: string, seen: SessionSeen, 
     projectsQueried: seen.projectsQueried,
     reinjectPending: seen.reinjectPending,
     currentProject: seen.currentProject,
+    maskedReflectTurns: seen.maskedReflectTurns,
   }), 'utf8')
 }
 
 /** 读本会话已注入 id 列表（文件不存在返回空数组）。 */
 export function readInjected(workspace: string, sessionId: string, dir = '.dsh-meow'): string[] {
   return readSeenFile(workspace, sessionId, dir).injected
+}
+
+/** v0.40.0：记一笔「该 turn 的反思轮已遮蔽」（横条提示的数据源，去重、升序保存）。 */
+export function markMaskedReflectTurn(workspace: string, sessionId: string, turn: number, dir = '.dsh-meow'): void {
+  if (!Number.isSafeInteger(turn)) return
+  const seen = readSeenFile(workspace, sessionId, dir)
+  const set = new Set(seen.maskedReflectTurns)
+  if (set.has(turn)) return
+  set.add(turn)
+  seen.maskedReflectTurns = [...set].sort((a, b) => a - b)
+  writeSeenFile(workspace, sessionId, seen, dir)
+}
+
+/** v0.40.0：读本会话已遮蔽的反思轮 turn 号列表（文件不存在返回空数组）。 */
+export function readMaskedReflectTurns(workspace: string, sessionId: string, dir = '.dsh-meow'): number[] {
+  return readSeenFile(workspace, sessionId, dir).maskedReflectTurns
 }
 
 /** 追加写入已注入 id。 */
