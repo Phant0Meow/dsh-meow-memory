@@ -27,6 +27,7 @@ writeFileSync(
   ENTRY,
   [
     "export { applySettingsPage, MemorySettingsSection, parseSuppressWindows, serializeSuppressWindows } from '../src/settings-page.ts'",
+    "export { createModelCatalogSource } from '../src/client-model-catalog.ts'",
     "export { setUiLocaleForTest, getUiLocale, t } from '../src/i18n/index.js'",
     // #153：与 settings-page 同一个 bundle 图（页面保存后要通知到同一个模块实例的管理器）。
     "export { startDreamIconManager } from '../src/client-dream-icon.ts'",
@@ -618,6 +619,240 @@ const box153 = (tree) => collect153(row153(tree), (n) => n.type === 'input' && n
   await sleep(10)
   check('hot: 只读镜像连接 → 不重拉', snapFetches() === before && hasMoon())
   disposeOff()
+}
+
+console.log('=== 8. 整理任务模型 / 思考档位：模型目录下拉 ===')
+settings.setUiLocaleForTest('zh')
+// 第 7 节把 document 换成了只服务图标管理器的桩；applySettingsPage 的 CSS 注入还要 querySelector。
+globalThis.document = {
+  querySelector: () => null,
+  createElement: () => ({ dataset: {}, textContent: '' }),
+  head: { appendChild: () => {} },
+}
+{
+  const catalogValue = {
+    default: { provider: 'prov-a', model: 'model-1' },
+    groups: [
+      {
+        id: 'prov-a',
+        name: 'Provider A',
+        models: [
+          { id: 'model-1', name: 'Model One', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }], defaultEffort: 'medium' } },
+          { id: 'model-2', name: 'model-2' },
+        ],
+      },
+      {
+        id: 'prov-b',
+        name: 'Provider B',
+        models: [
+          { id: 'vision', name: 'Vision', reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'on', name: 'On' }] } },
+        ],
+      },
+    ],
+  }
+  const readyCatalog = { status: 'ready', value: catalogValue, error: null }
+
+  /** 渲染带目录的设置页，并记录 scope.set 的写入（同步更新 user 层，apply 的落地判定才能通过）。 */
+  const renderDropdown = (delegate, modelCatalog = readyCatalog) => {
+    let user = { delegate: { ...delegate } }
+    const writes = []
+    const scope = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ status: 'ready', value: { enabled: true, delegate: { ...delegate } }, user, base: {}, writable: true, mode: 'user' }),
+      set: async (key, value) => {
+        writes.push([key, structuredClone(value)])
+        user = { ...user, [key]: value }
+        return true
+      },
+      unset: async () => true,
+    }
+    const tree = settings.MemorySettingsSection({ scope, modelCatalog })
+    return { tree, writes }
+  }
+  const rowOf = (tree, label) => collect153(tree, (n) => n.type === 'div' && n.props?.className === 'meowmm_set_row' && texts(n).includes(label))[0]
+  const selectOf = (tree, label) => collect153(rowOf(tree, label), (n) => n.type === 'select')[0]
+  const optionsOf = (select) => collect153(select, (n) => n.type === 'option')
+  const valuesOf = (select) => optionsOf(select).map((option) => option.props.value)
+  // option 的可见文案只在 children 里（texts 会把 key/value 等字符串 props 也算进去）。
+  const optionLabel = (option) => [].concat(option.children ?? []).map((c) => (typeof c === 'string' ? c : '')).join('')
+
+  // 8.1 模型框：原生 select，按 provider 分组，value = provider/model。
+  const base = renderDropdown({ model: '', effort: '' })
+  const modelSelect = selectOf(base.tree, '反思/梦境换模型')
+  check('模型框渲染为 select', modelSelect !== undefined && modelSelect.type === 'select')
+  check('模型选项 = 跟随主会话 + 目录里全部 provider/model',
+    JSON.stringify(valuesOf(modelSelect)) === JSON.stringify(['', 'prov-a/model-1', 'prov-a/model-2', 'prov-b/vision']),
+    JSON.stringify(valuesOf(modelSelect)))
+  check('模型选项显式跟随主会话文案', optionLabel(optionsOf(modelSelect)[0]) === '跟随主会话（默认）', optionLabel(optionsOf(modelSelect)[0]))
+  const modelGroups = collect153(modelSelect, (n) => n.type === 'optgroup')
+  check('模型选项按 provider 分组（optgroup label）', modelGroups.length === 2 && modelGroups[0].props.label === 'Provider A' && modelGroups[1].props.label === 'Provider B')
+  check('模型名不同于 id 时带 id 便于对齐配置值', optionLabel(optionsOf(modelSelect)[1]) === 'Model One (model-1)', optionLabel(optionsOf(modelSelect)[1]))
+  check('留空时选中默认跟随主会话', modelSelect.props.value === '')
+
+  // 8.2 思考档位框：剥离 + inherit + 目录 default 模型声明的 efforts。
+  const effortSelect = selectOf(base.tree, '换用模型的思考档位')
+  check('思考档位框渲染为 select', effortSelect !== undefined && effortSelect.type === 'select')
+  check('留空 delegate.model 时用目录 default 模型列档位',
+    JSON.stringify(valuesOf(effortSelect)) === JSON.stringify(['', 'inherit', 'low', 'medium', 'high']),
+    JSON.stringify(valuesOf(effortSelect)))
+  check('档位文案：剥离默认 + 沿用主会话',
+    optionLabel(optionsOf(effortSelect)[0]) === '剥离主会话档位（默认）' && optionLabel(optionsOf(effortSelect)[1]) === '沿用主会话档位（inherit）',
+    JSON.stringify(optionsOf(effortSelect).slice(0, 2).map(optionLabel)))
+
+  // 8.3 档位随所选 delegate 模型变化；模型不声明档位时只留默认/inherit，旧显式值保留为禁用项。
+  const visionTree = renderDropdown({ model: 'prov-b/vision', effort: '' }).tree
+  const visionEffort = selectOf(visionTree, '换用模型的思考档位')
+  check('选 prov-b/vision → 档位来自该模型（off/on）',
+    JSON.stringify(valuesOf(visionEffort)) === JSON.stringify(['', 'inherit', 'off', 'on']),
+    JSON.stringify(valuesOf(visionEffort)))
+  const plainTree = renderDropdown({ model: 'prov-a/model-2', effort: 'high' }).tree
+  const plainEffort = selectOf(plainTree, '换用模型的思考档位')
+  const plainOptions = optionsOf(plainEffort)
+  check('选无 reasoning 的模型 → 只列剥离/inherit + 保留当前显式值',
+    JSON.stringify(valuesOf(plainEffort)) === JSON.stringify(['', 'inherit', 'high']),
+    JSON.stringify(valuesOf(plainEffort)))
+  const invalidEffort = plainOptions.find((option) => option.props.value === 'high')
+  check('当前显式档位不被模型声明 → 禁用项 + 标注',
+    invalidEffort !== undefined && invalidEffort.props.disabled === true && optionLabel(invalidEffort) === '当前值（模型未声明）：high',
+    invalidEffort === undefined ? 'missing' : JSON.stringify({ disabled: invalidEffort.props.disabled, label: optionLabel(invalidEffort) }))
+
+  // 8.4 已保存值不在目录里（旧版裸模型名 / provider 暂不可用）：保留显示为禁用的当前配置项。
+  const ghostTree = renderDropdown({ model: 'ghost/x', effort: '' }).tree
+  const ghostSelect = selectOf(ghostTree, '反思/梦境换模型')
+  const ghostOption = optionsOf(ghostSelect).find((option) => option.props.value === 'ghost/x')
+  check('不在目录的已存模型仍选中并保留为禁用项',
+    ghostSelect.props.value === 'ghost/x' && ghostOption !== undefined && ghostOption.props.disabled === true
+      && optionLabel(ghostOption) === '当前配置（不在模型列表）：ghost/x',
+    JSON.stringify({ value: ghostSelect.props.value, option: ghostOption === undefined ? null : { disabled: ghostOption.props.disabled, label: optionLabel(ghostOption) } }))
+  const knownTree = renderDropdown({ model: 'prov-a/model-1', effort: '' }).tree
+  check('目录内已存模型正常选中', selectOf(knownTree, '反思/梦境换模型').props.value === 'prov-a/model-1')
+
+  // 8.5 选择即保存：模型写 provider/model 且保留 effort；档位写 effort 且保留 model。
+  const modelPick = renderDropdown({ model: '', effort: 'low' })
+  const modelPickSelect = selectOf(modelPick.tree, '反思/梦境换模型')
+  modelPickSelect.props.onChange({ target: { value: 'prov-a/model-1' } })
+  await sleep(10)
+  check('选模型 → 写 delegate.model=prov-a/model-1（保留 effort=low）',
+    JSON.stringify(modelPick.writes) === JSON.stringify([['delegate', { model: 'prov-a/model-1', effort: 'low' }]]),
+    JSON.stringify(modelPick.writes))
+  const effortPick = renderDropdown({ model: 'prov-a/model-1', effort: '' })
+  const effortPickSelect = selectOf(effortPick.tree, '换用模型的思考档位')
+  effortPickSelect.props.onChange({ target: { value: 'high' } })
+  await sleep(10)
+  check('选档位 → 写 delegate.effort=high（保留 model=prov-a/model-1）',
+    JSON.stringify(effortPick.writes) === JSON.stringify([['delegate', { model: 'prov-a/model-1', effort: 'high' }]]),
+    JSON.stringify(effortPick.writes))
+  const clearPick = renderDropdown({ model: 'prov-a/model-1', effort: 'high' })
+  selectOf(clearPick.tree, '换用模型的思考档位').props.onChange({ target: { value: '' } })
+  await sleep(10)
+  check('选回「剥离」→ 写 delegate.effort=""', JSON.stringify(clearPick.writes) === JSON.stringify([['delegate', { model: 'prov-a/model-1', effort: '' }]]), JSON.stringify(clearPick.writes))
+
+  // 8.6 降级：加载中显示禁用占位下拉；目录不可用 / 读取失败 / 空目录回退原文本框。
+  const loadingTree = renderDropdown({ model: '', effort: '' }, { status: 'loading', value: null, error: null }).tree
+  const loadingModel = selectOf(loadingTree, '反思/梦境换模型')
+  check('加载中：禁用的下拉占位（模型列表）', loadingModel !== undefined && loadingModel.props.disabled === true && optionLabel(optionsOf(loadingModel)[0]).includes('正在加载模型列表'))
+  const loadingEffort = selectOf(loadingTree, '换用模型的思考档位')
+  check('加载中：禁用的下拉占位（思考档位）', loadingEffort !== undefined && loadingEffort.props.disabled === true && optionLabel(optionsOf(loadingEffort)[0]).includes('正在加载思考档位'))
+  for (const [name, state] of [
+    ['unavailable（旧宿主）', { status: 'unavailable', value: null, error: null }],
+    ['error（目录读取失败）', { status: 'error', value: null, error: 'boom' }],
+    ['ready 但空目录', { status: 'ready', value: { groups: [] }, error: null }],
+  ]) {
+    const tree = renderDropdown({ model: 'keep/me', effort: 'high' }, state).tree
+    const modelRow = rowOf(tree, '反思/梦境换模型')
+    const effortRow = rowOf(tree, '换用模型的思考档位')
+    check(`降级文本框：${name}`,
+      selectOf(tree, '反思/梦境换模型') === undefined
+        && collect153(modelRow, (n) => n.type === 'input' && n.props?.type === 'text').length === 1
+        && collect153(effortRow, (n) => n.type === 'input' && n.props?.type === 'text').length === 1)
+  }
+
+  // 8.7 createModelCatalogSource：服务晚到 → 订阅后才开始有界轮询，服务一到接上并通知。
+  let available = false
+  const lateListeners = new Set()
+  let lateState = { status: 'idle', value: null, error: null }
+  const lateService = {
+    catalogState: { getSnapshot: () => lateState, subscribe: (cb) => { lateListeners.add(cb); return () => lateListeners.delete(cb) } },
+    readCatalog: async () => {
+      lateState = { status: 'ready', value: catalogValue, error: null }
+      for (const cb of [...lateListeners]) cb()
+      return lateState
+    },
+  }
+  const lateSource = settings.createModelCatalogSource(
+    { get: (name) => (name === 'modelDirectories' && available ? lateService : undefined) },
+    { retryMs: 5, retryMax: 5 },
+  )
+  check('晚到：创建时无服务 → unavailable、不轮询', lateSource.getSnapshot().status === 'unavailable')
+  let lateNotifications = 0
+  const stopLate = lateSource.subscribe(() => { lateNotifications++ })
+  available = true
+  await sleep(40)
+  check('晚到：订阅后轮询到服务 → 挂接并发布 ready', lateSource.getSnapshot().status === 'ready' && lateNotifications > 0 && lateListeners.size === 1)
+  lateSource.dispose()
+  check('晚到：dispose 取消 catalogState 订阅', lateListeners.size === 0)
+  stopLate()
+
+  // 8.8 applySettingsPage 生产接线：软取 modelDirectories，把快照注入设置页；dispose 取消订阅。
+  const wiredListeners = new Set()
+  let wiredState = { status: 'idle', value: null, error: null }
+  let wiredReads = 0
+  const wiredService = {
+    catalogState: { getSnapshot: () => wiredState, subscribe: (cb) => { wiredListeners.add(cb); return () => wiredListeners.delete(cb) } },
+    readCatalog: async () => {
+      wiredReads++
+      wiredState = { status: 'ready', value: catalogValue, error: null }
+      for (const cb of [...wiredListeners]) cb()
+      return wiredState
+    },
+  }
+  const wiredScope = {
+    subscribe: () => () => {},
+    getSnapshot: () => ({ status: 'ready', value: { enabled: true, delegate: { model: '', effort: '' } }, user: {}, base: {}, writable: true, mode: 'user' }),
+    set: async () => true,
+    unset: async () => true,
+  }
+  const wiredRegs = []
+  const wiredCtx = {
+    get: (name) => (name === 'modelDirectories' ? wiredService : name === 'settingsScope' ? { bind: () => wiredScope } : undefined),
+    slots: {
+      register: (options, component) => { wiredRegs.push({ options, component }); return () => {} },
+      inject: (_slot, cb) => { cb(); return () => {} },
+    },
+  }
+  const disposeWired = settings.applySettingsPage(wiredCtx)
+  await sleep(0)
+  check('接线：applySettingsPage 软取目录服务并订阅/加载', wiredRegs.length >= 1 && wiredListeners.size === 1 && wiredReads >= 1,
+    JSON.stringify({ regs: wiredRegs.length, listeners: wiredListeners.size, reads: wiredReads }))
+  const wiredProps = wiredRegs[wiredRegs.length - 1].options.inject()
+  const wiredElement = wiredRegs[wiredRegs.length - 1].component(wiredProps)
+  const wiredTree = wiredElement !== null && wiredElement !== undefined && wiredElement.type === settings.MemorySettingsSection
+    ? wiredElement.type(wiredElement.props)
+    : wiredElement
+  check('接线：注入目录后设置页渲染出模型下拉', selectOf(wiredTree, '反思/梦境换模型')?.type === 'select')
+  disposeWired()
+  check('接线：dispose 后取消目录订阅', wiredListeners.size === 0)
+
+  // 8.9 旧宿主（没有 modelDirectories、ctx 只有 settingsScope 属性）→ 仍是原文本框。
+  const oldRegs = []
+  const oldCtx = {
+    settingsScope: { bind: () => wiredScope },
+    slots: {
+      register: (options, component) => { oldRegs.push({ options, component }); return () => {} },
+      inject: (_slot, cb) => { cb(); return () => {} },
+    },
+  }
+  const disposeOld = settings.applySettingsPage(oldCtx)
+  const oldProps = oldRegs[oldRegs.length - 1].options.inject()
+  const oldElement = oldRegs[oldRegs.length - 1].component(oldProps)
+  const oldTree = oldElement !== null && oldElement !== undefined && oldElement.type === settings.MemorySettingsSection
+    ? oldElement.type(oldElement.props)
+    : oldElement
+  check('旧宿主无目录服务 → 两框回退原文本框',
+    selectOf(oldTree, '反思/梦境换模型') === undefined
+      && collect153(rowOf(oldTree, '反思/梦境换模型'), (n) => n.type === 'input' && n.props?.type === 'text').length === 1
+      && collect153(rowOf(oldTree, '换用模型的思考档位'), (n) => n.type === 'input' && n.props?.type === 'text').length === 1)
+  disposeOld()
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

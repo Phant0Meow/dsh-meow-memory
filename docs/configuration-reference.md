@@ -129,6 +129,8 @@ Changing it migrates the old directory automatically (same-volume move / cross-v
 | `delegate.model` | string | `''` (always the main model) | Model for reflection/dream turns: `'provider/model'` sets both, `'model'` swaps the model only (provider inherited from the main session) |
 | `delegate.effort` | string | `''` (strip) | Reasoning effort for the delegate model (#98): empty = strip the main session's `reasoningEffort` on override (recommended — if the target model does not declare reasoning efforts, the request is rejected outright with `UNSUPPORTED_REASONING_EFFORT`); `'inherit'` = keep the main session's effort (old behavior); any other non-empty value = sent verbatim (set it manually when you know the delegate model supports it, e.g. `'high'`). The main effort is restored together with the main model when the turn ends |
 
+On newer hosts, the **Meow memory → Consolidation task model** settings render these two fields as dropdowns: the model list comes from the host's `modelDirectories` catalog (grouped by provider, values in `provider/model` form), and the reasoning-effort list follows the selected model's declared efforts (plus the default "strip" choice and `inherit`). A saved value that is no longer in the catalog is kept visible as a disabled option instead of being silently changed. On older hosts without that catalog service (or when the catalog fails to load), both fields fall back to the original free-text inputs; the configuration format and semantics are unchanged.
+
 ---
 
 ## `promptLang`: prompt & retrieval language (important)
