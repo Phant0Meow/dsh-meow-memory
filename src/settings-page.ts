@@ -31,37 +31,50 @@ const SETTINGS_NS = 'meow-memory'
 const CSS_ID = 'meow-memory-settings-css'
 
 const CSS = `
-.meowmm_set_page{color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:10px;max-width:760px;padding:4px 0}
+.meowmm_set_page{color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:10px;max-width:760px;min-width:0;padding:4px 0}
 .meowmm_set_title{font-size:16px;font-weight:600;margin:0}
-.meowmm_set_subtitle{color:var(--dsw-alias-label-caption);font-size:12px;line-height:1.6;margin:0}
-.meowmm_set_card{background:color-mix(in srgb,currentColor 3%,transparent);border:1px solid var(--dsw-alias-border-l3);border-radius:10px;display:flex;flex-direction:column;gap:8px;padding:12px}
+.meowmm_set_subtitle{color:var(--dsw-alias-label-caption);font-size:12px;line-height:1.6;margin:0;overflow-wrap:anywhere}
+.meowmm_set_card{background:color-mix(in srgb,currentColor 3%,transparent);border:1px solid var(--dsw-alias-border-l3);border-radius:10px;container-type:inline-size;display:flex;flex-direction:column;gap:8px;padding:12px}
 .meowmm_set_group{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600;margin-top:2px}
-.meowmm_set_row{align-items:flex-start;display:flex;gap:10px;justify-content:space-between}
+.meowmm_set_row{align-items:flex-start;display:flex;flex-wrap:wrap;gap:6px 10px;justify-content:space-between}
 .meowmm_set_rowtext{display:flex;flex-direction:column;gap:2px;min-width:0}
-.meowmm_set_label{font-size:13px;font-weight:500}
-.meowmm_set_hint{color:var(--dsw-alias-label-caption);font-size:12px;line-height:1.5}
-.meowmm_set_ctrl{flex:none;padding-top:2px}
-.meowmm_set_input{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;color:inherit;font-size:13px;padding:4px 8px;width:190px}
+.meowmm_set_row>.meowmm_set_rowtext{flex:1 1 180px}
+.meowmm_set_label{font-size:13px;font-weight:500;overflow-wrap:anywhere}
+.meowmm_set_labelrow{align-items:center;display:flex;flex-wrap:wrap;gap:4px 8px}
+.meowmm_set_hint{color:var(--dsw-alias-label-caption);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.meowmm_set_ctrl{align-items:center;display:flex;flex:0 1 auto;flex-wrap:wrap;gap:8px;max-width:100%;min-width:0;padding-top:2px}
+.meowmm_set_input{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;box-sizing:border-box;color:inherit;font-size:13px;max-width:100%;min-width:0;padding:4px 8px;width:190px}
 .meowmm_set_input_err{border-color:#f43f5e}
-.meowmm_set_input_time{width:230px;font-family:ui-monospace,monospace}
-.meowmm_set_check{cursor:pointer}
-.meowmm_set_homedir_block{display:flex;flex-direction:column;gap:10px}
-.meowmm_set_homedir{display:flex;flex-direction:column;gap:12px;min-width:300px}
-.meowmm_set_homedir_opt{cursor:pointer;display:flex;flex-direction:column;gap:3px}
+.meowmm_set_input_time{font-family:ui-monospace,monospace;width:230px}
+.meowmm_set_check{cursor:pointer;flex:none}
+.meowmm_set_homedir_block{display:flex;flex-direction:column;gap:10px;min-width:0}
+.meowmm_set_homedir{display:flex;flex-direction:column;gap:12px;min-width:0}
+.meowmm_set_homedir_opt{cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0}
 .meowmm_set_homedir_row{align-items:center;display:flex;gap:8px}
 .meowmm_set_homedir_name{color:var(--dsw-alias-label-secondary);font-size:13px}
 .meowmm_set_homedir_opt_on .meowmm_set_homedir_name{color:var(--dsw-alias-label-primary);font-weight:500}
 .meowmm_set_homedir_path{color:var(--dsw-alias-label-caption);font-family:ui-monospace,monospace;font-size:11px;padding-left:27px;word-break:break-all}
-.meowmm_set_homedir_input{margin-left:27px;width:320px;font-family:ui-monospace,monospace}
-.meowmm_set_badge{border-radius:999px;font-size:11px;line-height:16px;padding:0 8px;flex:none}
+.meowmm_set_homedir_input{font-family:ui-monospace,monospace;margin-left:27px;max-width:calc(100% - 27px);width:320px}
+.meowmm_set_badge{border-radius:999px;font-size:11px;line-height:16px;padding:0 8px;flex:none;white-space:nowrap}
 .meowmm_set_badge_override{background:color-mix(in srgb,#f59e0b 18%,transparent);color:#f59e0b}
 .meowmm_set_badge_prefill{background:color-mix(in srgb,#60a5fa 18%,transparent);color:#60a5fa}
-.meowmm_set_reset{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;color:var(--dsw-alias-label-secondary);cursor:pointer;font-size:12px;padding:2px 8px}
+.meowmm_set_reset{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;font-size:12px;padding:2px 8px;white-space:nowrap}
 .meowmm_set_reset:hover{border-color:var(--dsw-alias-border-l2);color:inherit}
-.meowmm_set_err{color:#f43f5e;font-size:12px;line-height:1.5;margin:0}
-.meowmm_set_mirrornote{background:color-mix(in srgb,#f59e0b 12%,transparent);border:1px solid color-mix(in srgb,#f59e0b 35%,transparent);border-radius:8px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;padding:8px 12px}
+.meowmm_set_err{color:#f43f5e;font-size:12px;line-height:1.5;margin:0;overflow-wrap:anywhere}
+.meowmm_set_mirrornote{background:color-mix(in srgb,#f59e0b 12%,transparent);border:1px solid color-mix(in srgb,#f59e0b 35%,transparent);border-radius:8px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;padding:8px 12px;overflow-wrap:anywhere}
 .meowmm_set_saved{color:#34d399;font-size:12px}
 .meowmm_set_muted{color:var(--dsw-alias-label-caption);font-size:12px}
+/* 窄屏（手机 / 窄窗口）：卡片宽度不够横排时字段行改上下排布，输入框随剩余宽度伸缩，
+   徽标与「恢复默认」自然换行，不再把左侧标签挤成一列竖排字。 */
+@container (max-width:460px){
+  .meowmm_set_row{align-items:stretch;flex-direction:column;gap:6px}
+  .meowmm_set_row>.meowmm_set_rowtext{flex:0 0 auto}
+  .meowmm_set_ctrl{flex:1 1 auto;padding-top:0;width:100%}
+  .meowmm_set_ctrl .meowmm_set_input{flex:1 1 140px;width:auto}
+  .meowmm_set_ctrl .meowmm_set_input_time{flex-basis:180px}
+  .meowmm_set_homedir_input{margin-left:0;max-width:100%;width:100%}
+  .meowmm_set_homedir_path{padding-left:0}
+}
 `
 
 const el = React.createElement
@@ -573,7 +586,7 @@ export function MemorySettingsSection(props: { scope: any }): any {
           { className: 'meowmm_set_rowtext' },
           el(
             'span',
-            { className: 'meowmm_set_label', style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+            { className: 'meowmm_set_label meowmm_set_labelrow' },
             t(spec.label),
             el('span', { className: `meowmm_set_badge ${overridden ? 'meowmm_set_badge_override' : 'meowmm_set_badge_prefill'}` }, t(overridden ? 'settings.badge.override' : 'settings.badge.default')),
             overridden && snap.writable ? el('button', { className: 'meowmm_set_reset', onClick: () => { clearDraft(spec); setSuppressText(null); void reset(spec) } }, t('settings.reset')) : null,
@@ -597,7 +610,7 @@ export function MemorySettingsSection(props: { scope: any }): any {
       ),
       el(
         'div',
-        { className: 'meowmm_set_ctrl', style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+        { className: 'meowmm_set_ctrl' },
         control,
         el('span', { className: `meowmm_set_badge ${overridden ? 'meowmm_set_badge_override' : 'meowmm_set_badge_prefill'}` }, t(overridden ? 'settings.badge.override' : 'settings.badge.default')),
         overridden && snap.writable ? el('button', { className: 'meowmm_set_reset', onClick: () => { clearDraft(spec); setSuppressText(null); void reset(spec) } }, t('settings.reset')) : null,

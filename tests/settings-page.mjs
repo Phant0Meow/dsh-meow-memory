@@ -650,5 +650,29 @@ const box153 = (tree) => collect153(row153(tree), (n) => n.type === 'input' && n
   disposeOff()
 }
 
+// ── 8. 响应式布局：窄屏（手机 / 窄窗口）下字段行不把标签挤成竖排 ─────────────
+console.log('=== 8. 设置页响应式布局（窄屏） ===')
+{
+  const css = head[0].textContent
+  const inputRule = /\.meowmm_set_input\{([^}]*)\}/.exec(css)?.[1] ?? ''
+  const rowRule = /\.meowmm_set_row\{([^}]*)\}/.exec(css)?.[1] ?? ''
+  const cardRule = /\.meowmm_set_card\{([^}]*)\}/.exec(css)?.[1] ?? ''
+  check('卡片是宽度查询容器', cardRule.includes('container-type:inline-size'))
+  check('字段行允许换行（不依赖容器查询也能排布）', rowRule.includes('flex-wrap:wrap'))
+  check('输入框 box-sizing + max-width 不溢出卡片',
+    inputRule.includes('box-sizing:border-box') && inputRule.includes('max-width:100%'))
+  const at = css.indexOf('@container (max-width:460px)')
+  check('窄屏容器查询规则存在', at >= 0)
+  const narrow = at >= 0 ? css.slice(at) : ''
+  check('窄屏字段行改上下排布', /\.meowmm_set_row\{[^}]*flex-direction:column/.test(narrow))
+  check('窄屏输入框随剩余宽度伸缩', /\.meowmm_set_ctrl \.meowmm_set_input\{[^}]*flex:1 1 140px/.test(narrow))
+  check('窄屏峰时输入框有较宽基准宽', /\.meowmm_set_ctrl \.meowmm_set_input_time\{[^}]*flex-basis:180px/.test(narrow))
+  check('全局目录不再强制 300px 最小宽', !css.includes('min-width:300px'))
+  check('全局目录自定义输入框限宽', /\.meowmm_set_homedir_input\{[^}]*max-width:calc\(100% - 27px\)/.test(css))
+  check('窄屏下全局目录输入框铺满', /\.meowmm_set_homedir_input\{[^}]*max-width:100%/.test(narrow))
+  check('徽标与恢复默认不折行', /\.meowmm_set_badge\{[^}]*white-space:nowrap/.test(css) && /\.meowmm_set_reset\{[^}]*white-space:nowrap/.test(css))
+  check('标签行允许徽标 / 恢复默认换行', /\.meowmm_set_labelrow\{[^}]*flex-wrap:wrap/.test(css))
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
