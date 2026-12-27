@@ -3,6 +3,8 @@
  *
  * 形态：settings.section 顶级分区（与「通用」「模型」「插件」平级），两版都有
  * 该 slot（0.1.7 官方自己的「通用」「账号」「Agent 预设」页同款注册形状）。
+ * 导航图标：宿主提供 settings.section.icon slot 时，用同 id 注册 MeowSettingsIcon
+ * （猫猫脸）替换外壳默认齿轮；旧宿主没有该 slot 时不注册，外壳照旧画齿轮。
  * 读写层两条腿：
  * - 0.1.6：客户端 settingsScope 服务仍在，bind({namespace}) 读写 user 层
  *   （契约照 meow-cachebilling 验证过的实现；host 半身 installSettingsSection
@@ -626,6 +628,55 @@ export function MemorySettingsSection(props: { scope: any }): any {
   )
 }
 
+// ── 导航图标 ────────────────────────────────────────────────────────────────
+
+/**
+ * 设置页导航图标（宿主提供 settings.section.icon slot 时生效）：
+ * 与官方 outline 图标同款规格——16×16 画布、1.3 描边、currentColor 随主题、
+ * 非缩放描边——画一只眯眼猫猫脸（宿主自带图标集里没有猫，也没有大脑）。
+ * 组件的 label 选项不被外壳显示，所以不传；active 由外壳传入，本图标不区分选中态
+ * （与外壳自带的齿轮等图标一致）。
+ */
+export function MeowSettingsIcon(props: { size?: number; active?: boolean }): any {
+  const size = typeof props?.size === 'number' && props.size > 0 ? props.size : 16
+  const stroke = { vectorEffect: 'non-scaling-stroke' }
+  return el(
+    'svg',
+    {
+      width: size,
+      height: size,
+      viewBox: '0 0 16 16',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.3,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+    },
+    // 头部轮廓 + 两只耳朵
+    el('path', {
+      ...stroke,
+      d: 'M8 13.45C5.08 13.45 2.9 11.7 2.9 9.05C2.9 8.15 3.18 7.35 3.65 6.7L3.18 3.1C3.13 2.76 3.51 2.55 3.79 2.75L6.47 4.68C6.96 4.55 7.47 4.48 8 4.48C8.53 4.48 9.04 4.55 9.53 4.68L12.21 2.75C12.49 2.55 12.87 2.76 12.82 3.1L12.35 6.7C12.82 7.35 13.1 8.15 13.1 9.05C13.1 11.7 10.92 13.45 8 13.45Z',
+    }),
+    // 眯眼（弯弧）
+    el('path', {
+      ...stroke,
+      d: 'M5 8.1C5.35 7.65 5.85 7.65 6.2 8.1M9.8 8.1C10.15 7.65 10.65 7.65 11 8.1',
+    }),
+    // 三角鼻
+    el('path', {
+      ...stroke,
+      d: 'M7.45 9.2H8.55L8 10.05Z',
+      fill: 'currentColor',
+    }),
+    // 嘴（人字形）
+    el('path', {
+      ...stroke,
+      d: 'M8 10.05V10.45M8 10.45C7.7 10.8 7.35 10.85 7.05 10.75M8 10.45C8.3 10.8 8.65 10.85 8.95 10.75',
+    }),
+  )
+}
+
 // ── 挂载 ────────────────────────────────────────────────────────────────────
 
 /** 可选服务软取：cordis 对未声明服务的属性访问直接抛 rejectGuard（可选链防不住），
@@ -785,12 +836,34 @@ export function applySettingsPage(ctx: any, opts?: SettingsPageMountOptions): ()
       slotReady = true
       registerSection()
     })
+    // 导航图标：宿主提供 settings.section.icon（新版外壳）时，与 settings.section 同 id
+    // 即替换外壳默认齿轮。旧宿主没有该 slot——inject 只是挂起等待声明，不抛错、
+    // 不刷日志，外壳照旧画默认图标。图标注册失败也不影响设置页本体。
+    let disposeIconInjection: (() => void) | null = null
+    try {
+      disposeIconInjection = ctx.slots.inject('settings.section.icon', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.section.icon',
+            id: SETTINGS_NS,
+          },
+          MeowSettingsIcon,
+        ))
+    } catch (error) {
+      console.info('[meow-memory] settings.section.icon 注册失败（外壳使用默认图标）：',
+        error instanceof Error ? error.message : String(error))
+    }
     const unsubscribeLocale = onUiLocaleChange(() => {
       if (!slotReady) return
       registerSection()
     })
     return () => {
       unsubscribeLocale()
+      try {
+        disposeIconInjection?.()
+      } catch {
+        /* 清理失败不阻塞 */
+      }
       try {
         disposeInjection()
       } catch {

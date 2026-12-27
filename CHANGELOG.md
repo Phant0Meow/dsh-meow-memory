@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.41.0 (2026-12-27)
+
+### 新增：设置页导航标签前的猫猫图标
+
+- 设置页左侧「喵记忆」标签前的小图标从外壳默认齿轮换成眯眼猫猫脸。走宿主官方的 `settings.section.icon` 扩展点（以与 `settings.section` 相同的 `id: 'meow-memory'` 注册 `MeowSettingsIcon`），按宿主 outline 图标同款规格手绘：16×16 画布、1.3 描边、`currentColor` 跟随主题、非缩放描边，不写死颜色。
+- 兼容旧宿主：没有 `settings.section.icon` 这个 slot 的旧外壳上，`slots.inject` 只是挂起等待声明，不抛错、不刷日志，导航照旧显示默认齿轮；设置页本体与其它功能不受影响。
+- 测试：`tests/settings-page.mjs` 新增图标注册契约（id 对齐、0.1.6 / 0.1.7 两条挂载腿）、图标规格断言与旧宿主无图标 slot 的降级场景。
+
 ## v0.40.0 (2026-12-27)
 
 ### 新增：反思轮结束后遮蔽整轮内容（省 token）

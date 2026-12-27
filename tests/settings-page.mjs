@@ -26,7 +26,7 @@ const ENTRY = 'tests/_settings-page-entry.ts'
 writeFileSync(
   ENTRY,
   [
-    "export { applySettingsPage, MemorySettingsSection, parseSuppressWindows, serializeSuppressWindows } from '../src/settings-page.ts'",
+    "export { applySettingsPage, MemorySettingsSection, MeowSettingsIcon, parseSuppressWindows, serializeSuppressWindows } from '../src/settings-page.ts'",
     "export { setUiLocaleForTest, getUiLocale, t } from '../src/i18n/index.js'",
     // #153：与 settings-page 同一个 bundle 图（页面保存后要通知到同一个模块实例的管理器）。
     "export { startDreamIconManager } from '../src/client-dream-icon.ts'",
@@ -129,6 +129,10 @@ check('注册参数 id/order 正确', registrations[0].options.id === 'meow-memo
 check('label 是函数（官方契约：注册者本地化）', typeof registrations[0].options.label === 'function')
 check('zh 标签', registrations[0].options.label() === '喵记忆', registrations[0].options.label())
 check('渲染组件已挂上', typeof registrations[0].component === 'function')
+const iconReg = registrations.find((r) => r.options.name === 'settings.section.icon')
+check('注册了 settings.section.icon 导航图标', iconReg !== undefined)
+check('图标 id 与设置页分区一致', iconReg?.options.id === 'meow-memory')
+check('图标组件是猫猫图标', iconReg?.component === settings.MeowSettingsIcon)
 check('CSS 只注入一次', head.length === 1)
 
 // 语言切换 → 重新注册（否则外壳永远显示旧语言）。
@@ -149,10 +153,10 @@ check('dispose 后不再重注册', registrations.length === afterDispose, Strin
 // 真实外壳语义：inject 的回调在外壳渲染 settings 页时才调用；挂载时 slot 还没声明，
 // onUiLocaleChange 订阅即同步回调——未就绪就注册会抛 "slot settings.section is not
 // declared"（每次界面加载刷一条 error）。以 inject 回调作就绪信号：未就绪跳过。
-console.log('=== 1.5 #86-① 未就绪不抢注册 ===')
+console.log('=== 1.5 #86-① 未就绪不抢注册 / 无图标 slot 不影响设置页 ===')
 {
   const regs15 = []
-  let injectFire
+  const injectFns = new Map()
   const ctx15 = {
     settingsScope: { bind: () => ({ subscribe: () => () => {}, getSnapshot: () => ({}), set: async () => {}, unset: async () => {} }) },
     slots: {
@@ -160,8 +164,8 @@ console.log('=== 1.5 #86-① 未就绪不抢注册 ===')
         regs15.push({ options, component })
         return () => {}
       },
-      inject: (_slot, cb) => {
-        injectFire = cb // 挂载时不调用（slot 未声明），外壳渲染时才调用
+      inject: (slot, cb) => {
+        injectFns.set(slot, cb) // 挂载时不调用（slot 未声明），外壳渲染时才调用
         return () => {}
       },
     },
@@ -170,14 +174,36 @@ console.log('=== 1.5 #86-① 未就绪不抢注册 ===')
   check('未就绪时零注册（不再刷 slot 未声明 error）', regs15.length === 0, String(regs15.length))
   settings.setUiLocaleForTest('pt-br') // 未就绪时的语言变化：跳过注册
   check('未就绪时语言变化仍零注册', regs15.length === 0, String(regs15.length))
-  injectFire() // 外壳渲染 slot → 就绪，补挂注册
+  injectFns.get('settings.section')() // 外壳渲染 slot → 就绪，补挂注册（此时图标 slot 仍无声明）
   check('就绪后注册一次', regs15.length === 1 && regs15[0].options.name === 'settings.section', String(regs15.length))
   const before15 = regs15.length
   settings.setUiLocaleForTest('en')
   check('就绪后语言变化重注册', regs15.length === before15 + 1, String(regs15.length))
+  injectFns.get('settings.section.icon')() // 图标 slot 声明后（新版宿主）补挂猫猫图标
+  check('图标 slot 声明后注册猫猫图标', regs15.some((r) => r.options.name === 'settings.section.icon' && r.options.id === 'meow-memory'))
+  const afterIcon = regs15.length
   dispose15()
   settings.setUiLocaleForTest('zh')
-  check('dispose 后不再注册', regs15.length === before15 + 1, String(regs15.length))
+  check('dispose 后不再注册', regs15.length === afterIcon, String(regs15.length))
+}
+
+// ── 2.5 导航图标：与官方 outline 图标同款规格 ───────────────────────────────
+console.log('=== 2.5 猫猫导航图标 ===')
+{
+  const icon = settings.MeowSettingsIcon({ size: 16, active: true })
+  check('图标是 svg', icon.type === 'svg')
+  check('尺寸跟随宿主传入的 size', icon.props.width === 16 && icon.props.height === 16)
+  check('画布 16×16', icon.props.viewBox === '0 0 16 16')
+  check('线条规格与官方 outline 一致（fill none / 1.3 描边 / currentColor）',
+    icon.props.fill === 'none' && icon.props.stroke === 'currentColor' && icon.props.strokeWidth === 1.3)
+  const paths = icon.children.filter((c) => c?.type === 'path')
+  check('含猫脸轮廓 + 五官 path', paths.length >= 4, String(paths.length))
+  check('所有 path 非缩放描边（同宿主图标）', paths.every((c) => c.props.vectorEffect === 'non-scaling-stroke'))
+  check('不写死颜色（currentColor 随主题）', !/#[0-9a-fA-F]{3,8}/.test(JSON.stringify(icon)))
+  const big = settings.MeowSettingsIcon({ size: 20, active: false })
+  check('其它 size 生效', big.props.width === 20 && big.props.height === 20)
+  const def = settings.MeowSettingsIcon({})
+  check('缺省 size=16', def.props.width === 16 && def.props.height === 16)
 }
 
 // ── 2. 页面文案随语言切换 ───────────────────────────────────────────────────
@@ -277,9 +303,11 @@ function makeFormStub() {
   const { registrations, slots } = makeSlots()
   const ctx = ctxWithGet({ settingsScope: { bind: (args) => { bindArgs.push(args); return bound } } }, slots)
   const disposeLeg = settings.applySettingsPage(ctx)
-  check('0.1.6 腿（ctx.get）注册了设置页', registrations.length >= 1 && registrations[0].options.name === 'settings.section')
+  const sectionReg = registrations.find((r) => r.options.name === 'settings.section')
+  check('0.1.6 腿（ctx.get）注册了设置页', sectionReg !== undefined)
   check('0.1.6 腿绑定 meow-memory 命名空间', bindArgs.length >= 1 && bindArgs[0].namespace === 'meow-memory', JSON.stringify(bindArgs))
-  check('0.1.6 腿 scope=bind 结果', registrations[registrations.length - 1].options.inject().scope === bound)
+  check('0.1.6 腿 scope=bind 结果', sectionReg?.options.inject().scope === bound)
+  check('0.1.6 腿注册了猫猫导航图标', registrations.some((r) => r.options.name === 'settings.section.icon' && r.options.id === 'meow-memory'))
   disposeLeg()
 }
 
@@ -290,9 +318,11 @@ function makeFormStub() {
   const { registrations, slots } = makeSlots()
   const ctx = ctxWithGet({ configForms: { get: (id) => { getCalls.push(id); return form } } }, slots)
   const disposeLeg = settings.applySettingsPage(ctx)
-  check('0.1.7 腿注册了设置页', registrations.length >= 1 && registrations[registrations.length - 1].options.name === 'settings.section')
+  const sectionReg = registrations.find((r) => r.options.name === 'settings.section')
+  check('0.1.7 腿注册了设置页', sectionReg !== undefined)
   check('0.1.7 腿以命名空间取表单', getCalls.includes('meow-memory'), JSON.stringify(getCalls))
-  check('0.1.7 腿 scope=configForms 表单', registrations[registrations.length - 1].options.inject().scope === form)
+  check('0.1.7 腿 scope=configForms 表单', sectionReg?.options.inject().scope === form)
+  check('0.1.7 腿注册了猫猫导航图标', registrations.some((r) => r.options.name === 'settings.section.icon' && r.options.id === 'meow-memory'))
   const page = texts(settings.MemorySettingsSection({ scope: form }))
   check('0.1.7 形状快照可渲染（标题在场）', page.includes('Meow memory') || page.includes('喵记忆'))
   disposeLeg()
@@ -321,7 +351,7 @@ function makeFormStub() {
   const disposeLeg = settings.applySettingsPage(ctx, { pollMs: 5, maxPollAttempts: 200 })
   check('configForms 缺席期间不注册', registrations.length === 0, String(registrations.length))
   await sleep(60)
-  check('configForms 就绪后轮询挂页', registrations.length >= 1 && registrations[registrations.length - 1].options.inject().scope === form, String(registrations.length))
+  check('configForms 就绪后轮询挂页', registrations.some((r) => r.options.name === 'settings.section' && r.options.inject().scope === form), String(registrations.length))
   disposeLeg()
   const afterDispose = registrations.length
   await sleep(20)
