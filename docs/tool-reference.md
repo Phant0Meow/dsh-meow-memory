@@ -31,13 +31,13 @@ The seven memory tools meow-memory registers, with every parameter and return va
 |---|---|---|---|
 | `content` | string | — | Required. The memory body |
 | `project` | string | — | Required. Project name; global information uses the global marker |
-| `keywords` | string[] \| string | — | Optional. Retrieval keywords (hits are keyword-based, not full-text); auto-extracted when omitted |
+| `keywords` | string | — | Optional. Comma-separated retrieval keywords (hits are keyword-based, not full-text); auto-extracted when omitted. Array input is also normalized |
 | `importance` | integer | `1` | Required. Weight, participates in hit scoring |
 | `level` | enum | `fact` | One of `soul` / `user` / `project` / `fact` / `lesson` / `topic` / `rules` |
 | `subcategory` | enum | — | Only honoured when `level=project`: `overview` / `structure` / `decisions` / `quotes` / `ops` / `todo` |
 | `goal` | string | — | Goal sentence (used by the `topic` layer) |
 | `corrected` | boolean | `false` | Whether this is a correction-type memory |
-| `replaces` | string[] \| string | — | Optional. Which older entries (ids) this one replaces; after a successful write they are set to `archived` (invalidated from injection and search, content kept and restorable with `memory_update({status:'active'})`). Missing or ambiguous short ids are **never guessed** — they come back verbatim |
+| `replaces` | string | — | Optional. Comma-separated ids of older entries this one replaces; after a successful write they are set to `archived` (invalidated from injection and search, content kept and restorable with `memory_update({status:'active'})`). Missing or ambiguous short ids are **never guessed** — they come back verbatim |
 
 **Returns**: `ok` / `id` / `level` / `merged` (whether it merged into an existing entry) / `keywords` / `project` / `archived` (ids of older entries archived by this write) / `replacesMissing` (ids not found or ambiguous).
 
@@ -115,7 +115,7 @@ Returns that entry's complete metadata (keywords / status / importance / goal / 
 | `importance` | integer | Weight |
 | `goal` | string | Goal sentence |
 | `project` | string | Project attribution |
-| `keywords` | string[] | Manually correct keywords |
+| `keywords` | string | Manually correct keywords (comma-separated; arrays are also normalized) |
 | `refuted_by` | string | Which memory refuted/replaced this one (pass it when archiving an old entry; empty string clears it) |
 
 > Two timestamps are kept apart: `updated_at` (the memory timestamp = last update) only moves when **content** (body/title/goal/status) is rewritten — changing keywords, importance or attribution does not refresh it. `last_verified_at` (last verified) is written only by consolidation, meaning "as of that moment this entry was still correct"; it does not mean the content changed. Every displayed timestamp is `updated_at`, and ordering/decay never look at `last_verified_at`.
