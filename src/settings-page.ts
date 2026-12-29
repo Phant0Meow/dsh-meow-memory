@@ -37,10 +37,15 @@ import { getUiLocale, onUiLocaleChange, t, UI_KEYS, type UiKey } from './i18n/in
 
 const SETTINGS_NS = 'meow-memory'
 const CSS_ID = 'meow-memory-settings-css'
+/** 项目仓库地址：设置页标题下的「给个小星星」链接。桌面端外壳把 target=_blank 的
+ *  https 链接交给系统默认浏览器打开（官方设置页链接同款写法）。 */
+const REPO_URL = 'https://github.com/Phant0Meow/dsh-meow-memory'
 
 const CSS = `
 .meowmm_set_page{color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:10px;max-width:760px;min-width:0;padding:4px 0}
 .meowmm_set_title{font-size:16px;font-weight:600;margin:0}
+.meowmm_set_starlink{color:var(--dsw-alias-link);font-size:12px;line-height:1.6;max-width:100%;overflow-wrap:anywhere;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);text-underline-offset:2px;width:fit-content}
+.meowmm_set_starlink:hover{text-decoration-color:currentColor}
 .meowmm_set_subtitle{color:var(--dsw-alias-label-caption);font-size:12px;line-height:1.6;margin:0;overflow-wrap:anywhere}
 .meowmm_set_card{background:color-mix(in srgb,currentColor 3%,transparent);border:1px solid var(--dsw-alias-border-l3);border-radius:10px;container-type:inline-size;display:flex;flex-direction:column;gap:8px;padding:12px}
 .meowmm_set_group{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600;margin-top:2px}
@@ -818,6 +823,11 @@ export function MemorySettingsSection(props: { scope: any; modelCatalog?: ModelC
     'div',
     { className: 'meowmm_set_page' },
     el('h2', { className: 'meowmm_set_title' }, t('settings.title')),
+    el(
+      'a',
+      { className: 'meowmm_set_starlink', href: REPO_URL, target: '_blank', rel: 'noopener noreferrer' },
+      t('settings.starLink'),
+    ),
     el('p', { className: 'meowmm_set_subtitle' }, t('settings.summary')),
     // 只读镜像横幅（用户实证 2026-09-25）：dsh 0.1.7 非 loopback 连接下 configForms
     // persistence='memory'——所有写入在客户端本地丢弃、根本不达宿主（describe 却仍

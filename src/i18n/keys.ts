@@ -55,6 +55,7 @@ export const UI_KEYS = [
   'part.modeFailed',
   // settings tab
   'settings.title',
+  'settings.starLink',
   'settings.summary',
   'settings.loading',
   'settings.unavailable',

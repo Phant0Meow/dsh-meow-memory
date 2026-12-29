@@ -243,6 +243,27 @@ check('pt-br 占位符', page.includes('ex.: zai-coding-cn/glm-5.3-flash'))
 check('pt-br 提示不宣称内置 pt-br', !page.some((s) => s.includes('pacote português do Brasil embutido')))
 check('pt-br 说明界面语言由 DSH 决定', page.some((s) => s.includes('idioma da interface não tem relação')))
 
+// ── 2.6 标题下第一行：GitHub 星星链接 ───────────────────────────────────────
+console.log('=== 2.6 标题下第一行 GitHub 星星链接 ===')
+{
+  settings.setUiLocaleForTest('zh')
+  const tree = renderPage()
+  const kids = (tree.children ?? []).filter((c) => c !== null && c !== undefined && c !== false)
+  const titleIndex = kids.findIndex((c) => c.type === 'h2')
+  const starLink = kids[titleIndex + 1]
+  check('标题下第一行就是链接（a 元素）', titleIndex >= 0 && starLink?.type === 'a', String(titleIndex))
+  check('链接指向仓库地址', starLink?.props?.href === 'https://github.com/Phant0Meow/dsh-meow-memory', String(starLink?.props?.href))
+  check('新窗口打开（桌面端交给系统默认浏览器）', starLink?.props?.target === '_blank' && starLink?.props?.rel === 'noopener noreferrer')
+  check('链接文案逐字一致', (starLink?.children ?? []).join('') === '如果用着顺手，Github给个小星星嘛，喵呜～', (starLink?.children ?? []).join(''))
+  settings.setUiLocaleForTest('en')
+  const enLink = (renderPage().children ?? []).find((c) => c?.type === 'a')
+  check('en 链接已翻译', (enLink?.children ?? []).join('') === 'If it works nicely for you, drop a little star on GitHub, meow~', (enLink?.children ?? []).join(''))
+  settings.setUiLocaleForTest('pt-br')
+  const ptLink = (renderPage().children ?? []).find((c) => c?.type === 'a')
+  check('pt-br 链接已翻译', (ptLink?.children ?? []).join('') === 'Se estiver funcionando bem para você, deixa uma estrelinha no GitHub, miau~', (ptLink?.children ?? []).join(''))
+  settings.setUiLocaleForTest('zh')
+}
+
 // ── 3. 峰时解析错误文案本地化 ───────────────────────────────────────────────
 console.log('=== 3. 峰时解析错误文案 ===')
 settings.setUiLocaleForTest('zh')

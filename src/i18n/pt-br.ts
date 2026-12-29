@@ -59,6 +59,7 @@ export const ptBr: Record<UiKey, string> = {
 
   // ── aba de configurações ──────────────────────────────────────────────────
   'settings.title': 'Meow memory',
+  'settings.starLink': 'Se estiver funcionando bem para você, deixa uma estrelinha no GitHub, miau~',
   'settings.summary':
     'Todas as configurações do plugin de memória entre sessões. As mudanças ficam nas configurações do DSH (campo a campo; "Restaurar padrão" volta ao padrão de fábrica do plugin e ignora a base do patch); para valer, é preciso recarregar a quente ou reiniciar o plugin meow-memory.',
   'settings.loading': 'Carregando a configuração do meow-memory…',

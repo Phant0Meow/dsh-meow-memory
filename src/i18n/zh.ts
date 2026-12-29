@@ -57,6 +57,7 @@ export const zh: Record<UiKey, string> = {
 
   // ── 设置页 ────────────────────────────────────────────────────────────────
   'settings.title': '喵记忆',
+  'settings.starLink': '如果用着顺手，Github给个小星星嘛，喵呜～',
   'settings.summary':
     '跨会话记忆插件的全部设置。改动保存在 DSH 设置里（字段级，「恢复默认」= 回到插件出厂默认，不受 patch 装配基线影响）；生效需要热重载/重启 meow-memory 插件。',
   'settings.loading': '喵记忆配置加载中…',
