@@ -385,5 +385,113 @@ check('merge: untouched session stays absent', !mergeIconStates(new Map([['a', '
   disposeAgain()
 }
 
+
+// ── #164 重复启动/热重载漏清理：旧管理器不能和新管理器拉锯闪烁 ─────────────────
+// 现场：关闭 showIcons 后月牙每秒数次出现/消失。旧管理器仍带着 showIcons=true：
+// 它的 MutationObserver 每 120ms 把月牙补回来，新管理器（showIcons=false）再摘掉，
+// 两个 observer 无限来回。修复：startDreamIconManager 启动前停掉上一代。
+{
+  const ANY_ICON = `[${DREAM_ICON_ATTR}], [${DREAMING_ATTR}], [${SKIPPED_ATTR}]`
+  const isIcon = (el) => MEOW_ICON_ATTRS.some((a) => el.attrs?.[a] === 'true')
+  const makeEl = (tag) => ({
+    tag, attrs: {}, dataset: {}, innerHTML: '', textContent: '', removed: false,
+    setAttribute(k, v) { this.attrs[k] = String(v) },
+    getAttribute(k) { return this.attrs[k] ?? null },
+    remove() {
+      this.removed = true
+      if (this._container) this._container.children = this._container.children.filter((c) => c !== this)
+    },
+  })
+  const row = Object.assign(
+    fakeRow({ key: 's-done', return: null }, { slotChildren: [{ attrs: {}, remove() {} }] }),
+    { parentElement: null },
+  )
+  const iconInRow = () => row.querySelector(ANY_ICON)
+
+  let showIcons = true
+  globalThis.fetch = async (url) => {
+    const body = url === '/meow-memory/dreamed-sessions'
+      ? { sessionIds: ['s-done'], dreamingIds: [], showIcons }
+      : { sessionIds: [] }
+    return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) }
+  }
+  const docListeners = new Map()
+  const observers = []
+  const timers = new Map()
+  let nextTimer = 1
+  globalThis.document = {
+    visibilityState: 'visible',
+    createElement: (tag) => makeEl(tag),
+    head: { appendChild: () => {} },
+    body: {},
+    querySelectorAll: (sel) => (sel === SESSION_ROWS_SEL ? [row] : isIcon({ attrs: {} }) ? [] : []),
+    addEventListener: (type, fn) => { docListeners.set(type, [...(docListeners.get(type) ?? []), fn]) },
+    removeEventListener: (type, fn) => { docListeners.set(type, (docListeners.get(type) ?? []).filter((f) => f !== fn)) },
+  }
+  globalThis.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.disconnected = false; observers.push(this) }
+    observe() {}
+    disconnect() { this.disconnected = true }
+  }
+  globalThis.window = {
+    setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id },
+    clearTimeout: (id) => { timers.delete(id) },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const fireActiveObservers = () => { for (const ob of observers) if (!ob.disconnected) ob.cb([]) }
+  const runTimers = () => {
+    for (const [id, fn] of [...timers]) { timers.delete(id); fn() }
+  }
+
+  const disposeA = startDreamIconManager()
+  await settle()
+  check('#164 旧管理器开着 showIcons：画出月牙', iconInRow() !== null)
+
+  showIcons = false
+  // 不先调用 disposeA：模拟宿主重复 apply / 热重载漏跑旧 cleanup。
+  const disposeB = startDreamIconManager()
+  await settle()
+  check('#164 启动新管理器先停掉上一代（旧 observer 断开）', observers.length === 2 && observers[0].disconnected === true)
+  check(
+    '#164 旧管理器的可见性监听已摘除，只剩当前管理器一枚',
+    (docListeners.get('visibilitychange') ?? []).length === 1,
+  )
+  check('#164 新管理器按 showIcons=false 摘掉月牙', iconInRow() === null)
+
+  // 触发当前 observer 的防抖重放：旧管理器若没被停掉，会在这轮重新插入月牙（拉锯）。
+  fireActiveObservers()
+  let sawIcon = false
+  for (const [id, fn] of [...timers]) {
+    timers.delete(id)
+    fn()
+    if (iconInRow() !== null) sawIcon = true
+  }
+  check('#164 DOM 兜底重放不会把已隐藏的月牙补回来（无闪烁拉锯）', !sawIcon && iconInRow() === null && observers[0].disconnected)
+
+  // 宿主迟到的旧 cleanup 此时才调用：旧 stop 已幂等，不能拆掉接任的新管理器。
+  disposeA()
+  check('#164 迟到的旧 cleanup 不影响当前管理器监听', (docListeners.get('visibilitychange') ?? []).length === 1)
+
+  // 重新打开开关：当前管理器重拉后三态回来；再关掉仍稳定。
+  showIcons = true
+  notifyDreamIconSettingsChanged()
+  await settle()
+  check('#164 重新打开开关：当前管理器照常补回月牙', iconInRow() !== null)
+  showIcons = false
+  notifyDreamIconSettingsChanged()
+  await settle()
+  check('#164 再关闭开关：月牙稳定隐藏', iconInRow() === null)
+
+  disposeB()
+  disposeA() // 幂等：旧关闭函数重复调用不再动 DOM / 不抛
+  disposeB() // 幂等：重复卸载不抛
+  check(
+    '#164 卸载后监听清空、图标清空',
+    (docListeners.get('visibilitychange') ?? []).length === 0 && iconInRow() === null,
+  )
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
