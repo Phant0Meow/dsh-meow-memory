@@ -1,5 +1,20 @@
 # Changelog
 
+## 未发布
+
+### 修复：配置 `delegate.model` 后反思 / dream 轮结束未切回主模型，后续正常对话一直沿用 delegate 模型
+
+- 真机根因（DSH 0.3/0.4 `dsh-agent-loop` 时序叠加三处错位）：
+  1. `setMemoryTurnEnqueuedHook` 在上一轮 `turn-stopping` 入队时即 `model.select()`，把一条 delegate 的 `model/selection` 写进上一轮末尾，随后 `userSelectedAfterOverride` 回扫日志必撞到这条插件自己写的 `model/selection` 并误判为「用户手动改过模型」；
+  2. 整理轮第 1 步 `agent/pre-step` 触发时，`inbox.claim()` 领出的指令消息尚未写入 session 事件流（`user/message` 在 `step()` 内、`pre-step` 之后才落盘），`isMemoryTaskTurn(session.events)` 必判 `false`，误入恢复分支并提前 `delete(delegateRestore)`（`pre-step` 内再 `select` 也改不了 `preStep` 开头已拍快照的 `decision.selection`）；
+  3. 第 2 步起 `isMemoryTaskTurn` 变 `true` 重新 `rememberOverride`，把当前已是 delegate 的 `current()` 当作主模型 `main` 记下，轮末 `select(main)` 退化成「恢复成 delegate 自己」的 no-op，会话从此固化在 delegate 模型（含档位，如 `max`）。
+- 修复方式（对齐 `#142` 同模型档位隔离的 claim 时序架构）：
+  - 切换模型统一移到 `agent/inbox/claimed`（`inbox.claim()` 内同步触发，早于 `model.current()` 拍快照），移除入队钩子切模型与 `pre-step` 内的覆盖/恢复 `select`；第 1 步起即可用 delegate 模型。
+  - 按 `${sid}:${turn}` 记录本 turn claim 到的消息类别（整理任务消息 / 普通消息）；整理轮中用户 `steer` 插话或同批混入普通消息时，立即在 claim 时还原主路由，后续步骤不再用 delegate 模型跑用户内容。
+  - 还原统一收口到 `turn-stopping` / `turn/end` / `agent/status` idle，守卫为「`current()` 仍等于 delegate 路由才 `select` 回主模型（含主模型 `reasoningEffort`）」，用户轮内手动改选绝不覆盖。
+  - 旧宿主无 `model.select` 的 `agent/request` waterfall 分支改用 claim 阶段按 turn 记录的标记判定，一并修好第 1 步漏判，并保留 `lastUsed` 固化时的 config 还原与用户手动 `model/selection` 放行。
+- 测试：新增 `tests/delegate-model-restore.mjs`（16 项，按 DSH 0.3/0.4 `inbox.claim → model.current() → pre-step → step 落 user/message + request/header` 真实时序与 `modelSelection` 投影建模，覆盖主模型带/不带档位、轮首压缩、轮中用户 steer 插话、用户手动改选不被覆盖、legacy waterfall 首步委托与还原），并接入 `npm test`；`test.mjs` 中 `#110`/`#142` 旧「入队即切」断言同步更新到 claim 时序。
+
 ## v0.43.0 (2026-12-27)
 
 ### 新增：设置页「反思/梦境换模型」与思考档位改为下拉选择（#161）
