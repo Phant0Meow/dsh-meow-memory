@@ -20,7 +20,8 @@
  * - 宿主 runtime-context 快照（遮掉后宿主检测到被替换，下一步会自动重发）
  * 不遮（且会把连续段切断）——system/message（系统提示更新）、developer/message（工具注册
  * 表变更）、别的插件注入的 user/message（agent-instructions / time-context / user-approval）、
- * 压缩摘要等替换节点。**用户插话过的轮次整轮不遮**（里面混着真实问答）。
+ * 压缩摘要等替换节点。裁剪后的工具结果沿用原结果的归属，不看裁剪发生的时间。
+ * **用户插话过的轮次整轮不遮**（里面混着真实问答）。
  *
  * 稳定性：替换说明只在遮蔽那一刻生成一次，之后作为事件永久落日志；以后无论重启、热重载、
  * 插件升级、改 prompt 文案，模型看到的都是同一份字节。
@@ -68,6 +69,12 @@ interface EventLike {
   surfaceOp?: unknown
 }
 
+/** 新旧宿主的 replace 都在原位置改写 surface，不是一次新的消息追加。 */
+function replacementOf(ev: EventLike): { startSeq?: number; start?: number } | undefined {
+  const op = ev.surfaceOp
+  return op !== null && typeof op === 'object' ? op : undefined
+}
+
 /** user/message 的纯文本（只取 text 块）。 */
 function userMessageText(ev: EventLike): string {
   const content = ev.data?.content
@@ -90,17 +97,21 @@ export function isReflectMaskEvent(event: unknown): boolean {
   const source = ev.data?.source
   if (!isMeowSource(source)) return false
   if (source?.mask !== 'reflect') return false
-  return ev.surfaceOp !== null && typeof ev.surfaceOp === 'object'
+  return replacementOf(ev) !== undefined
 }
 
 /** 本轮归属节点（可被遮蔽）。外来节点返回 false（既不遮也切断连续段）。 */
-function isOwnedReflectNode(ev: EventLike): boolean {
+function isOwnedReflectNode(ev: EventLike, owned: ReadonlySet<number>): boolean {
+  const replacement = replacementOf(ev)
+  if (replacement !== undefined) {
+    // 宿主只允许 tool/result 改写一个既有结果的内容。即使多次裁剪，仍和原调用同属一轮。
+    const target = replacement.startSeq ?? replacement.start
+    return ev.type === 'tool/result' && target !== undefined && owned.has(target)
+  }
   if (ev.type === 'assistant/message' || ev.type === 'tool/result') return true
   if (ev.type !== 'user/message') return false
   const source = ev.data?.source
   if (source?.kind === 'user') return false // 真实用户消息（整轮跳过由调用方先判）
-  // surface 替换节点（压缩摘要、工具结果裁剪副本等）不是本轮反思内容，保持不动
-  if (ev.surfaceOp !== null && typeof ev.surfaceOp === 'object') return false
   if (isMeowSource(source)) return true // 反思指令 / 本轮其他本插件消息
   if (source?.kind === 'runtime-context') return true // 宿主运行时上下文快照（下一步自动重发）
   // 旧宿主 steer 落盘的指令消息没有 source：按标记开头识别（#146 同口径）
@@ -220,35 +231,40 @@ export function planReflectMask(events: readonly unknown[], surfaceNodes: readon
   const turnStartSeq = typeof turnStart.seq === 'number' ? turnStart.seq : undefined
   if (turnStartSeq === undefined) return null
   const turnEvents = evs.slice(startIdx)
+  const authored = turnEvents.filter((ev) => replacementOf(ev) === undefined)
 
   // 用户插话过的整理轮不参与遮蔽（原样上下文发给模型）
-  for (const ev of turnEvents) {
+  for (const ev of authored) {
     if (ev.type === 'user/message' && ev.data?.source?.kind === 'user') return null
   }
   // 本 turn 已遮过（幂等；turn-stopping 一轮内可能触发多次）
   if (turnEvents.some((ev) => isReflectMaskEvent(ev))) return null
   // 必须确实是反思轮：turn 内有反思任务指令
-  const hasInstruction = turnEvents.some((ev) => ev.type === 'user/message'
+  const hasInstruction = authored.some((ev) => ev.type === 'user/message'
     && isMeowTaskMessage(ev.data?.source, userMessageText(ev), [REFLECT_MARKER]))
   if (!hasInstruction) return null
 
-  const bySeq = new Map<number, EventLike>()
+  const owned = new Set<number>()
   for (const ev of turnEvents) {
-    if (typeof ev.seq === 'number') bySeq.set(ev.seq, ev)
+    if (typeof ev.seq === 'number' && isOwnedReflectNode(ev, owned)) owned.add(ev.seq)
   }
 
   // 按当前 surface 顺序扫描：本轮归属节点必须连续成段才能 replace；中间夹的外来节点
   // （system/developer/别的插件注入/压缩摘要）不遮并切断当前段。
+  // 本轮消息从末尾追加，原位改写不会跨过仍幸存的旧节点。只扫最后一个旧节点之后的尾部；
+  // 尾部也可能全是本轮才写入的旧裁剪副本，因此仍要按归属判断，不能对 seq 二分。
+  let tail = surfaceNodes.length
+  while (tail > 0) {
+    const seq = surfaceNodes[tail - 1]
+    if (typeof seq === 'number' && seq <= turnStartSeq) break
+    tail--
+  }
   const runs: number[][] = []
   let current: number[] | null = null
-  for (const seq of surfaceNodes) {
-    if (typeof seq !== 'number' || seq <= turnStartSeq) {
-      current = null
-      continue
-    }
-    const ev = bySeq.get(seq)
-    const owned = ev !== undefined && isOwnedReflectNode(ev)
-    if (owned) {
+  for (let i = tail; i < surfaceNodes.length; i++) {
+    const seq = surfaceNodes[i]
+    if (typeof seq !== 'number') continue
+    if (owned.has(seq)) {
       if (current === null) {
         current = []
         runs.push(current)
@@ -267,7 +283,7 @@ export function planReflectMask(events: readonly unknown[], surfaceNodes: readon
       endSeq: seqs[seqs.length - 1] as number,
       seqs,
     })),
-    calls: collectMemoryCalls(turnEvents),
+    calls: collectMemoryCalls(authored),
   }
 }
 
@@ -341,13 +357,9 @@ export function maskReflectTurn(session: unknown): ReflectMaskOutcome {
   try {
     const s = session as AppendableSession | null | undefined
     if (s === null || s === undefined || typeof s.append !== 'function') return { masked: false, segments: 0 }
-    const nodesRaw = s.surface?.nodes
-    if (!Array.isArray(nodesRaw)) return { masked: false, segments: 0 } // 旧宿主无 surface：降级为现状
-    const nodes: number[] = []
-    for (const seq of nodesRaw) if (typeof seq === 'number') nodes.push(seq)
-    const events = eventsOf(s)
-    if (events.length === 0 || nodes.length === 0) return { masked: false, segments: 0 }
-    const plan = planReflectMask(events, nodes)
+    const nodes = s.surface?.nodes
+    if (!Array.isArray(nodes) || !nodes.length) return { masked: false, segments: 0 }
+    const plan = planReflectMask(eventsOf(s), nodes)
     if (plan === null) return { masked: false, segments: 0 }
     const text = buildReflectMaskText(plan.calls)
     let count = 0
