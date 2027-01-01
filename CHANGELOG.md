@@ -15,6 +15,29 @@
   - 旧宿主无 `model.select` 的 `agent/request` waterfall 分支改用 claim 阶段按 turn 记录的标记判定，一并修好第 1 步漏判，并保留 `lastUsed` 固化时的 config 还原与用户手动 `model/selection` 放行。
 - 测试：新增 `tests/delegate-model-restore.mjs`（16 项，按 DSH 0.3/0.4 `inbox.claim → model.current() → pre-step → step 落 user/message + request/header` 真实时序与 `modelSelection` 投影建模，覆盖主模型带/不带档位、轮首压缩、轮中用户 steer 插话、用户手动改选不被覆盖、legacy waterfall 首步委托与还原），并接入 `npm test`；`test.mjs` 中 `#110`/`#142` 旧「入队即切」断言同步更新到 claim 时序。
 
+### 修复：关闭「会话列表显示月牙图标」后月牙每秒数次闪烁（#164）
+
+- 机制：代码里只有一处往会话行画月牙，单个图标管理器在开关关闭时不可能自己造出「插入 / 移除」循环——闪烁只能是两个画手拉锯：一个还带着 `showIcons=true` 的实例每 120ms 把月牙补回来，当前实例按 `false` 摘掉，两个 `MutationObserver` 无限来回。
+- 第一层（#165，BalderSKY）：图标管理器单例化——新管理器启动前先停掉登记在 `globalThis` 上的上一代（旧 observer 断开、可见性监听摘除、清理函数幂等）。
+- 第二层（本次，兜住单例保护管不到的来源——旧版本残留实例、同页重复装载）：
+  - 开关关闭期间在 `<html>` 上标 `data-meow-dream-icons="off"`，配一条 `display: none !important` 规则把**任何来源**的「已整理 / 已跳过」月牙按死：即便被别的实例补回来，那一帧也不占位不显示；「整理中」的呼吸灯两种模式都画，不受影响。
+  - 上次快照带来的开关值落 `localStorage`：拿到第一个快照之前按上次已知值起步，关着开关的用户冷启动 / 重拉失败时不会先按默认「显示」把月牙画出来；`localStorage` 不可用时静默回退默认值。
+  - 自己画的图标带模块实例标记；摘掉的图标不是本实例画的 → `console.warn` 一次，用来在报告人机器上确认「页面上确实还有第二个画手」。
+- 坦白说明：报告人页面上第二个画手从哪来，静态走查宿主 0.4.0-rc.1 的客户端装载链路没能定位（正常路径下一个页面只会有一份实例），issue 在拿到升级后的现场信息前保持打开。
+- 测试：`tests/client-dream-icon.mjs` 新增 18 项（冷启动起步值、按死规则、外来月牙摘除与一次性诊断、开关落盘、`localStorage` 不可用降级）。
+
+### 修复：maskReflect 误把工具结果裁剪器重发的旧 `tool/result` 当作反思轮节点，后续请求全部 INVALID_REQUEST（#168，PR #169）
+
+- 宿主的工具结果裁剪器会用「替换事件」原地重写旧 `tool/result`（新版形状 `{op:'replace', startSeq, endSeq}`，旧版 `{op:'replace', start, end}`），这些事件带着新的 seq 混进反思轮的表面流。`planReflectMask` 原先只按 seq 范围判定，把它们当成反思轮自己的节点去替换，模型侧收到的请求就此非法。
+- 现在：按顺序先收集反思轮自有节点的 seq 集合；替换事件只有在「目标是自有节点的 `tool/result`」时才算反思轮节点；用户插话 / 指令 / 记忆工具调用的判定只看非替换事件；表面流只在最后一个 `seq <= turnStartSeq` 的节点之后扫描。没有 `surface` 的旧宿主照旧优雅降级。
+- 测试：`test.mjs` 新增 #168 断言。
+
+### 修复：Gemini 路由上 `memory_remember` / `memory_update` 的 `anyOf` 参数导致整轮 HTTP 400（#162，PR #163）
+
+- `memory_remember.keywords`、`memory_remember.replaces`、`memory_update.keywords` 的参数 schema 由 `anyOf [数组, 字符串]` 改为纯字符串（逗号分隔）——Gemini 的 function declaration 不接受 `anyOf`。host 侧 `normalizeKeywords` 原本就同时认数组与逗号串，解析逻辑不变。
+- 提示词（zh / en / pt-br 的 `tools.md`、`system-guide.md`）与中英工具参考文档同步改为「逗号分隔的字符串」。
+- 测试：`test.mjs` 新增「全部工具 schema 无 anyOf / oneOf」断言。
+
 ## v0.43.0 (2026-12-27)
 
 ### 新增：设置页「反思/梦境换模型」与思考档位改为下拉选择（#161）

@@ -28,6 +28,16 @@
  * 调 notifyDreamIconSettingsChanged() 重拉快照，保存即生效、无需重载插件；别的窗口里改
  * 的设置没有广播，靠窗口重新可见时的一次重拉兜底。
  *
+ * 关闭态兜底（#164）：关着开关时月牙每秒数次出现 / 消失，机制上只能是两个画手拉锯——
+ * 一个还带着 showIcons=true 往槽位补月牙，另一个按 false 摘，两个 MutationObserver
+ * 按 120ms 防抖无限来回。单例保护（#165）只管得住登记过的上一代，这里再兜住其余来源
+ * （旧版本残留实例 / 同一页面重复装载）：
+ * - <html data-meow-dream-icons="off"> + CSS !important：关闭期间页面上任何来源的
+ *   「已整理 / 已跳过」月牙都不占位不显示，摘与被补回来之间的那一帧用户看不见；
+ * - 上次已知开关值落 localStorage：拿到快照之前不按默认「显示」起步（冷启动 / 重拉
+ *   失败时不会先把月牙画出来再摘）；
+ * - 摘掉的图标不是本模块实例画的 → console.warn 一次（页面里还有第二个画手）。
+ *
  * 行定位（零 dsh 改动）：dsh 会话行 DOM 没有 data-id 属性，但 React 18 在每个
  * 渲染元素上挂内部 fiber 引用（__reactFiber$ 前缀属性，DevTools 同款机制，
  * React 18/19 均稳定存在）——行元素 fiber 沿 return 链向上，第一个带字符串 key
@@ -71,6 +81,14 @@ export function makeSkipMoonSvg(): string {
     + `</svg>`
 }
 
+/** <html> 上的月牙模式标记（#164）：off = 开关关闭期间，任何来源的「已整理 / 已跳过」月牙按 CSS 按死。 */
+export const ICONS_MODE_ATTR = 'data-meow-dream-icons'
+/** 图标上的模块实例标记（#164 诊断）：摘图标时据此认出「不是本实例画的」。 */
+export const ICON_INSTANCE_ATTR = 'data-meow-dream-inst'
+const MODULE_INSTANCE_ID = Math.random().toString(36).slice(2, 10)
+/** 上次已知开关值的落盘键（#164）：拿到快照之前按它起步。 */
+const SHOW_ICONS_STORE_KEY = 'meow-memory:dream.showIcons'
+
 const ICON_CSS = `[${DREAM_ICON_ATTR}],
 [${DREAMING_ATTR}],
 [${SKIPPED_ATTR}] {
@@ -92,6 +110,11 @@ const ICON_CSS = `[${DREAM_ICON_ATTR}],
   50% { color: #f2c14e; opacity: 1; }
 }
 [${SKIPPED_ATTR}] { color: #94a3b8; opacity: 0.85; } /* 静音灰：这扇窗不做梦 */
+/* #164：开关关闭期间，任何来源（旧实例 / 重复装载）插进来的「已整理 / 已跳过」月牙一律
+   不占位不显示——管理器照旧摘，摘与被补回来之间那一帧不外露。整理中的呼吸灯两种模式
+   都画，不在按死范围内。 */
+html[${ICONS_MODE_ATTR}="off"] [${DREAM_ICON_ATTR}],
+html[${ICONS_MODE_ATTR}="off"] [${SKIPPED_ATTR}] { display: none !important; }
 `
 
 /** React fiber 内部属性前缀（React 17+ 稳定约定：__reactFiber$ + 随机后缀）。 */
@@ -127,11 +150,12 @@ export interface DreamRowLike {
   firstChild: Node | null
 }
 
-/** 造一个图标元素（状态决定标记属性与 SVG）。 */
+/** 造一个图标元素（状态决定标记属性与 SVG）；带本模块实例标记（#164 诊断）。 */
 function makeIcon(state: DreamIconState): HTMLElement {
   const icon = document.createElement('span')
   icon.setAttribute(attrForState(state) ?? DREAM_ICON_ATTR, 'true')
   icon.setAttribute('aria-hidden', 'true')
+  icon.setAttribute(ICON_INSTANCE_ATTR, MODULE_INSTANCE_ID)
   icon.innerHTML = state === 'skipped' ? makeSkipMoonSvg() : MOON_SVG
   return icon
 }
@@ -190,6 +214,25 @@ export function showIconsOf(data: unknown): boolean {
   return (data as { showIcons?: unknown } | null | undefined)?.showIcons !== false
 }
 
+/** 上次快照带来的开关值（#164）：读到才算；localStorage 不可用 / 没记录过 → undefined（按默认显示）。 */
+function readRememberedShowIcons(): boolean | undefined {
+  try {
+    const raw = globalThis.localStorage?.getItem(SHOW_ICONS_STORE_KEY)
+    return raw === '0' ? false : raw === '1' ? true : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 把开关现值落盘（#164）：下次冷启动拿到快照之前按它起步；存不下不影响显示。 */
+function rememberShowIcons(value: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(SHOW_ICONS_STORE_KEY, value ? '1' : '0')
+  } catch {
+    /* 隐私模式 / 配额满：只是少一层起步兜底 */
+  }
+}
+
 /** 在跑的管理器登记的「设置已保存」回调（见 notifyDreamIconSettingsChanged）；同一时刻至多一个。 */
 let settingsSavedListener: (() => void) | null = null
 
@@ -205,6 +248,11 @@ export function notifyDreamIconSettingsChanged(): void {
   }
 }
 
+/** applyDreamIcons 的可选钩子（#164 诊断）：要摘掉的图标不是本模块实例画的时回调 onForeignIcon。 */
+export interface ApplyDreamIconsHooks {
+  onForeignIcon?: (icon: HTMLElement) => void
+}
+
 /**
  * 重放一轮图标：扫描全部会话行，对照状态表放置/更新/移除小月牙。
  * 幂等：状态一致时不动元素；插入/移除动作触发 MutationObserver → 防抖重扫 → 已一致跳过，
@@ -217,8 +265,21 @@ export function notifyDreamIconSettingsChanged(): void {
  *   （管理器先用 mergeIconStates 合并两路数据再传入）。
  * @param rows - 会话行集合；缺省时按 dsh 会话行选择器查询（CSS Modules 类名
  *   `[hash]_[local]`，后缀匹配 local 名，dsh 升级 hash 变化仍稳定）。
+ * @param hooks - 见 ApplyDreamIconsHooks；缺省不回调。
  */
-export function applyDreamIcons(states: ReadonlyMap<string, DreamIconState>, rows?: Iterable<DreamRowLike>): void {
+export function applyDreamIcons(
+  states: ReadonlyMap<string, DreamIconState>,
+  rows?: Iterable<DreamRowLike>,
+  hooks?: ApplyDreamIconsHooks,
+): void {
+  // 摘一枚图标：不是本模块实例画的（旧版本不留标记 / 同页另一份实例）先知会一声——
+  // 开关关着还有人在补月牙，就是页面上有第二个画手在拉锯（#164）。
+  const retire = (icon: HTMLElement): void => {
+    if (hooks?.onForeignIcon !== undefined && icon.getAttribute(ICON_INSTANCE_ATTR) !== MODULE_INSTANCE_ID) {
+      hooks.onForeignIcon(icon)
+    }
+    icon.remove()
+  }
   const all = rows ?? document.querySelectorAll<HTMLElement>(SESSION_ROWS_SEL)
   for (const row of all) {
     const id = readSessionId(row as HTMLElement)
@@ -232,23 +293,24 @@ export function applyDreamIcons(states: ReadonlyMap<string, DreamIconState>, row
       const cur = slot.querySelector(ANY_ICON_SEL)
       const consistent = cur !== null && wantAttr !== null && cur.getAttribute(wantAttr) === 'true'
       if (state !== undefined && !consistent) {
-        cur?.remove()
+        if (cur !== null) retire(cur)
         slot.insertBefore(makeIcon(state), slot.firstChild)
       } else if (state === undefined && cur !== null) {
-        cur.remove()
+        retire(cur)
       }
     } else if (state !== undefined) {
       // 无状态槽位（flat 无状态视图）：行首内联。
       const cur = row.querySelector(ANY_ICON_SEL)
       const consistent = cur !== null && cur.getAttribute(wantAttr ?? '') === 'true'
       if (!consistent) {
-        cur?.remove()
+        if (cur !== null) retire(cur)
         const icon = makeIcon(state)
         icon.setAttribute('data-meow-inline-icon', 'true')
         row.insertBefore(icon, row.firstChild)
       }
     } else {
-      row.querySelector(ANY_ICON_SEL)?.remove()
+      const cur = row.querySelector(ANY_ICON_SEL)
+      if (cur !== null) retire(cur)
     }
   }
 }
@@ -311,19 +373,33 @@ export function startDreamIconManager(): () => void {
   // 本身，换表后自然读到新表。
   let dreamStates = new Map<string, 'dreamed' | 'dreaming'>()
   let skippedIds = new Set<string>()
-  /** #153：月牙显示开关的现值，随快照更新；拿到第一个快照之前按默认（显示）。 */
-  let showIcons = true
+  /** #153：月牙显示开关的现值，随快照更新；拿到第一个快照之前按上次已知值起步（没记录过 = 显示）。 */
+  let showIcons = readRememberedShowIcons() ?? true
   /** 对账轮次：await 期间又发起了新一轮（连续切换开关 / 反复切回窗口）时，旧轮作废。 */
   let refreshSeq = 0
   let disposed = false
   let timer = 0
   let listRoot: HTMLElement | null = null
+  let foreignWarned = false
+
+  /** 把开关现值写到 <html> 上（CSS 按死规则的开关，#164）；拿快照前就先按起步值写上。 */
+  const publishIconsMode = (): void => {
+    document.documentElement?.setAttribute(ICONS_MODE_ATTR, showIcons ? 'on' : 'off')
+  }
+  publishIconsMode()
+
+  /** #164 诊断：开关关着还在摘「别的实例」画的月牙 = 页面上有第二个画手，只提示一次。 */
+  const onForeignIcon = (): void => {
+    if (foreignWarned) return
+    foreignWarned = true
+    console.warn('[meow-memory] 会话列表里出现了不是本实例画的月牙图标——页面上还有另一个 meow-memory 实例在往会话行补月牙（已按样式隐藏并摘除，不影响使用）。如果关闭「会话列表显示月牙图标」后仍在闪烁，请把这一行连同 meow-memory / DSH 版本反馈到 issue #164。')
+  }
 
   /** 合并两路状态、按显示开关裁剪后重放一轮图标；顺带记下会话列表根（observer 的相关性过滤用）。 */
   const replay = (): void => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(SESSION_ROWS_SEL))
     listRoot = sessionListRootOf(rows)
-    applyDreamIcons(filterIconStates(mergeIconStates(dreamStates, skippedIds), showIcons), rows)
+    applyDreamIcons(filterIconStates(mergeIconStates(dreamStates, skippedIds), showIcons), rows, { onForeignIcon })
   }
 
   /** 拉跳过集合快照（路由不可用时返回 null：保持现状）。 */
@@ -373,6 +449,8 @@ export function startDreamIconManager(): () => void {
       dreamStates = nextStates
       if (nextSkips !== null) skippedIds = nextSkips
       showIcons = showIconsOf(data)
+      rememberShowIcons(showIcons) // #164：下次冷启动拿快照前按这个值起步
+      publishIconsMode()
       replay()
     } catch {
       // 路由不可用（webServer 缺失/旧版本）：静默降级，无图标不报错。
@@ -436,6 +514,7 @@ export function startDreamIconManager(): () => void {
     window.clearTimeout(timer)
     unsubscribeDreamEvents()
     style.remove()
+    document.documentElement?.removeAttribute(ICONS_MODE_ATTR) // 按死规则随管理器一起退场
     document.removeEventListener('visibilitychange', onVisible)
     if (settingsSavedListener === onSettingsSaved) settingsSavedListener = null
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${DREAM_ICON_ATTR}], [${DREAMING_ATTR}], [${SKIPPED_ATTR}]`))) el.remove()

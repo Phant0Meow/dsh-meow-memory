@@ -17,7 +17,7 @@ const { outputFiles } = await build({
 })
 const code = new TextDecoder().decode(outputFiles[0].contents)
 const modUrl = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
-const { readSessionId, applyDreamIcons, mergeIconStates, makeSkipMoonSvg, SESSION_ROWS_SEL, DREAM_ICON_ATTR, DREAMING_ATTR, SKIPPED_ATTR, sessionListRootOf, mutationsTouchSessionList, filterIconStates, showIconsOf, notifyDreamIconSettingsChanged, startDreamIconManager } = await import(modUrl)
+const { readSessionId, applyDreamIcons, mergeIconStates, makeSkipMoonSvg, SESSION_ROWS_SEL, DREAM_ICON_ATTR, DREAMING_ATTR, SKIPPED_ATTR, ICONS_MODE_ATTR, ICON_INSTANCE_ATTR, sessionListRootOf, mutationsTouchSessionList, filterIconStates, showIconsOf, notifyDreamIconSettingsChanged, startDreamIconManager } = await import(modUrl)
 
 let passed = 0
 let failed = 0
@@ -491,6 +491,166 @@ check('merge: untouched session stays absent', !mergeIconStates(new Map([['a', '
     '#164 卸载后监听清空、图标清空',
     (docListeners.get('visibilitychange') ?? []).length === 0 && iconInRow() === null,
   )
+}
+
+
+// ── #164 第二画手兜底：开关关着时，页面里任何来源的静态月牙都不占位不显示 ───────────
+// 闪烁的机制是两个画手拉锯（一个带着 showIcons=true 补月牙、一个按 false 摘），单例保护只
+// 管得住登记过的上一代。这里兜住其余来源（旧版本残留实例 / 同页重复装载）：
+//   1) <html data-meow-dream-icons="off"> + CSS !important：外来月牙被补回来的那一帧也看不见；
+//   2) 上次已知开关值落 localStorage：拿到快照之前不按默认「显示」起步；
+//   3) 摘掉的图标不是本模块实例画的 → console.warn 一次。
+{
+  const ANY_ICON = `[${DREAM_ICON_ATTR}], [${DREAMING_ATTR}], [${SKIPPED_ATTR}]`
+  const makeEl = (tag) => ({
+    tag, attrs: {}, dataset: {}, innerHTML: '', textContent: '', removed: false,
+    setAttribute(k, v) { this.attrs[k] = String(v) },
+    getAttribute(k) { return this.attrs[k] ?? null },
+    removeAttribute(k) { delete this.attrs[k] },
+    remove() {
+      this.removed = true
+      if (this._container) this._container.children = this._container.children.filter((c) => c !== this)
+    },
+  })
+  const dot = { attrs: {}, remove() {} }
+  const row = Object.assign(
+    fakeRow({ key: 's-done', return: null }, { slotChildren: [dot] }),
+    { parentElement: null },
+  )
+  const iconInRow = () => row.querySelector(ANY_ICON)
+  const html = makeEl('html')
+  const store = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => { store.set(k, String(v)) },
+  }
+  const styles = []
+  const observers = []
+  const timers = new Map()
+  let nextTimer = 1
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...args) => { warns.push(args.join(' ')) }
+  let showIcons = false
+  let routeOk = true
+  globalThis.fetch = async (url) => {
+    if (!routeOk) return { ok: false, json: async () => ({}) }
+    const body = url === '/meow-memory/dreamed-sessions'
+      ? { sessionIds: ['s-done'], dreamingIds: [], showIcons }
+      : { sessionIds: [] }
+    return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) }
+  }
+  globalThis.document = {
+    visibilityState: 'visible',
+    documentElement: html,
+    createElement: (tag) => { const el = makeEl(tag); if (tag === 'style') styles.push(el); return el },
+    head: { appendChild: () => {} },
+    body: {},
+    querySelectorAll: (sel) => (sel === SESSION_ROWS_SEL ? [row] : []),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  globalThis.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.disconnected = false; observers.push(this) }
+    observe() {}
+    disconnect() { this.disconnected = true }
+  }
+  globalThis.window = {
+    setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id },
+    clearTimeout: (id) => { timers.delete(id) },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const runTimers = () => {
+    for (const [id, fn] of [...timers]) { timers.delete(id); fn() }
+  }
+  /** 模拟外来画手：往槽位塞一枚没有本实例标记的「已整理」月牙，再让 observer 看见这次变动。 */
+  const zombiePaint = () => {
+    const el = makeEl('span')
+    el.setAttribute(DREAM_ICON_ATTR, 'true')
+    row.slot.insertBefore(el, row.slot.firstChild)
+    for (const ob of observers) if (!ob.disconnected) ob.cb([])
+  }
+  const iconsMode = () => html.attrs[ICONS_MODE_ATTR]
+  const css = () => styles.at(-1)?.textContent ?? ''
+  const KEY = 'meow-memory:dream.showIcons'
+
+  try {
+    // 冷启动：上次关着 → 拿到快照之前 <html> 就已经是 off，不按默认「显示」起步。
+    store.set(KEY, '0')
+    const disposeA = startDreamIconManager()
+    check('#164 冷启动：按上次已知的关闭值起步（<html> 立刻标 off）', iconsMode() === 'off')
+    check(
+      '#164 样式表带按死规则（!important，只按死已整理 / 已跳过，呼吸灯不在内）',
+      css().includes(`html[${ICONS_MODE_ATTR}="off"] [${DREAM_ICON_ATTR}]`)
+        && css().includes(`html[${ICONS_MODE_ATTR}="off"] [${SKIPPED_ATTR}]`)
+        && css().includes('display: none !important')
+        && !css().includes(`html[${ICONS_MODE_ATTR}="off"] [${DREAMING_ATTR}]`),
+    )
+    await settle()
+    check('#164 快照关闭：不画月牙、不碰 dsh 状态点', iconInRow() === null && row.slot.children.length === 1 && row.slot.children[0] === dot)
+    check('#164 快照关闭：开关值落盘', store.get(KEY) === '0')
+
+    zombiePaint()
+    check('#164 外来月牙被补进来的瞬间：<html> 仍是 off（CSS 按死，那一帧也看不见）', iconInRow() !== null && iconsMode() === 'off')
+    runTimers()
+    check('#164 防抖重放摘掉外来月牙', iconInRow() === null)
+    check('#164 发现外来画手：打一条带 [meow-memory] 的诊断', warns.length === 1 && warns[0].includes('[meow-memory]') && warns[0].includes('#164'))
+    zombiePaint()
+    runTimers()
+    check('#164 再补再摘，诊断只打一次（不刷屏）', iconInRow() === null && warns.length === 1)
+
+    // 打开开关：<html> 改 on、自己画的图标带实例标记、落盘改 1。
+    showIcons = true
+    notifyDreamIconSettingsChanged()
+    await settle()
+    check('#164 打开开关：<html> 标 on、月牙回来', iconsMode() === 'on' && iconInRow()?.attrs[DREAM_ICON_ATTR] === 'true')
+    check(
+      '#164 自己画的月牙带本模块实例标记',
+      typeof iconInRow()?.attrs[ICON_INSTANCE_ATTR] === 'string' && iconInRow().attrs[ICON_INSTANCE_ATTR].length > 0,
+    )
+    check('#164 打开开关：落盘改 1', store.get(KEY) === '1')
+
+    // 再关：摘的是自己画的图标 → 不算外来画手。
+    showIcons = false
+    notifyDreamIconSettingsChanged()
+    await settle()
+    check('#164 再关闭：摘自己画的图标不误报外来画手', iconInRow() === null && iconsMode() === 'off' && warns.length === 1)
+
+    // 重拉失败：保持现状。
+    routeOk = false
+    notifyDreamIconSettingsChanged()
+    await settle()
+    check('#164 重拉失败保持关闭现状', iconsMode() === 'off' && iconInRow() === null)
+    routeOk = true
+
+    disposeA()
+    check('#164 卸载：<html> 上的模式标记一并摘掉', iconsMode() === undefined)
+    check('#164 关闭值留在盘上（下次冷启动按关闭值起步）', store.get(KEY) === '0')
+
+    // 没记录过（首次安装 / 从老版本升上来）：照旧按默认「显示」起步。
+    store.clear()
+    const disposeB = startDreamIconManager()
+    check('#164 没有历史记录：按默认显示起步（<html> 标 on）', iconsMode() === 'on')
+    disposeB()
+
+    // localStorage 不可用（抛错的宿主）：起步不抛，快照样落地。
+    globalThis.localStorage = {
+      getItem() { throw new Error('denied') },
+      setItem() { throw new Error('denied') },
+    }
+    const disposeC = startDreamIconManager()
+    check('#164 localStorage 不可用：起步不抛、按默认显示', iconsMode() === 'on')
+    showIcons = true
+    notifyDreamIconSettingsChanged()
+    await settle()
+    check('#164 localStorage 写入失败：快照照常落地（月牙画出来）', iconInRow()?.attrs[DREAM_ICON_ATTR] === 'true' && iconsMode() === 'on')
+    disposeC()
+  } finally {
+    console.warn = origWarn
+    delete globalThis.localStorage
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)
