@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## v0.45.0 (2027-01-01)
 
 ### 修复：配置 `delegate.model` 后反思 / dream 轮结束未切回主模型，后续正常对话一直沿用 delegate 模型
 
@@ -37,6 +37,13 @@
 - `memory_remember.keywords`、`memory_remember.replaces`、`memory_update.keywords` 的参数 schema 由 `anyOf [数组, 字符串]` 改为纯字符串（逗号分隔）——Gemini 的 function declaration 不接受 `anyOf`。host 侧 `normalizeKeywords` 原本就同时认数组与逗号串，解析逻辑不变。
 - 提示词（zh / en / pt-br 的 `tools.md`、`system-guide.md`）与中英工具参考文档同步改为「逗号分隔的字符串」。
 - 测试：`test.mjs` 新增「全部工具 schema 无 anyOf / oneOf」断言。
+
+## v0.44.0 (2026-12-29)
+
+### 新增：设置页标题下加 GitHub 小星星链接
+
+- 设置页标题下新增指向 GitHub 仓库 `Phant0Meow/dsh-meow-memory` 的 Star 链接，zh / en / pt-br 三语文案同步。
+- 测试：`tests/settings-page.mjs` 新增对应断言。
 
 ## v0.43.0 (2026-12-27)
 
