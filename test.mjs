@@ -3752,68 +3752,86 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
     check('#98 restore brings back main model effort after stripped override', out98d.provider === 'base' && out98d.model === 'base-model' && out98d.reasoningEffort === 'high', JSON.stringify(out98d))
 }
 
-// ── #110：0.2.2+ select 路径（宿主有 agent.model.select → pre-step select、waterfall 只透传）──
+// ── #110：0.2.2+ select 路径（宿主有 agent.model.select → claim 时 select、轮末还原、waterfall 只透传）──
 {
   const d = makeCtx()
   await applyGateOff(d.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', delegate: { model: 'prov/main' } })
-  const sel = d.handlers['agent/pre-step']
-  check('#110 pre-step listener registered with delegate.model', typeof sel === 'function')
+  const claimed = d.handlers['agent/inbox/claimed']
+  check('#110 inbox/claimed listener registered with delegate.model', typeof claimed === 'function')
   const selections = []
-  const mkAgent = (sid, evs) => ({ model: { select: (s) => selections.push({ ...s }) }, session: { header: { cwd: ws, id: sid }, events: evs } })
+  const mkStateAgent = (sid, initial, evs = []) => {
+    let cur = { ...initial }
+    return {
+      model: { select: (s) => { selections.push({ ...s }); cur = { ...s } }, current: () => ({ ...cur }) },
+      session: { header: { cwd: ws, id: sid }, events: evs },
+    }
+  }
   const cur = { provider: 'base', model: 'default-model', reasoningEffort: 'high' }
   const reflectEvents = [events.turnStart(), { type: 'user/message', data: { content: [{ type: 'text', text: '[meow-memory-reflect] 反思任务' }] } }]
-  const step = async (sid, evs, selection, turn) => sel({ agent: mkAgent(sid, evs), modelSelection: selection, turn, step: 1, signal: new AbortController().signal }, async () => ({}))
-  await step('s-110a', reflectEvents, cur, 1)
-  check('#110 select path overrides on memory task turn', selections.length === 1 && selections[0].provider === 'prov' && selections[0].model === 'main' && selections[0].reasoningEffort === undefined, JSON.stringify(selections))
-  await step('s-110a', [events.turnStart(), events.userMsg('你好')], { provider: 'prov', model: 'main' }, 2)
-  check('#110 select path restores main (full route+effort)', selections.length === 2 && selections[1].restoreCheck === undefined && selections[1].provider === 'base' && selections[1].model === 'default-model' && selections[1].reasoningEffort === 'high', JSON.stringify(selections[1]))
+  const reflectMsg = { content: [{ type: 'text', text: '[meow-memory-reflect] 反思任务' }], source: { kind: 'plugin:meow-memory' } }
+  // 按 DSH 0.3+ 时序：inbox.claim()（emit agent/inbox/claimed）→ model.current() → pre-step（首步 user/message 尚未落 events）
+  const a1 = mkStateAgent('s-110a', cur, [events.turnStart()])
+  claimed({ agent: a1, message: reflectMsg, turn: 1 })
+  check('#110 select path overrides at claim before model.current()', selections.length === 1 && selections[0].provider === 'prov' && selections[0].model === 'main' && selections[0].reasoningEffort === undefined, JSON.stringify(selections))
+  await d.handlers['session/event'](a1.session, { type: 'turn/end', time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
+  check('#110 select path restores main at turn/end (full route+effort)', selections.length === 2 && selections[1].provider === 'base' && selections[1].model === 'default-model' && selections[1].reasoningEffort === 'high', JSON.stringify(selections[1]))
+  void reflectEvents
   // waterfall 透传（能力检测）
   const req110 = d.handlers['agent/request']
-  const out110 = await req110({ agent: mkAgent('s-110a', reflectEvents) }, async () => ({ provider: 'base', model: 'default-model', reasoningEffort: 'select-host' }))
+  const out110 = await req110({ agent: a1 }, async () => ({ provider: 'base', model: 'default-model', reasoningEffort: 'select-host' }))
   check('#110 waterfall passes through on select-capable host', out110.provider === 'base' && out110.reasoningEffort === 'select-host')
-  // effort 三态经 select
+  // effort 三态经 select（claim 时下发）
   const mk = async (effort) => {
     const dd = makeCtx()
     await applyGateOff(dd.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', delegate: { model: 'prov/main', ...(effort === undefined ? {} : { effort }) } })
-    return dd.handlers['agent/pre-step']
+    return dd.handlers['agent/inbox/claimed']
   }
-  const curE = { provider: 'base', model: 'default-model', reasoningEffort: 'high' }
+  const beforeB = selections.length
   const sel110b = await mk(undefined)
-  await sel110b({ agent: mkAgent('s-110e1', reflectEvents), modelSelection: curE, turn: 1, step: 1 }, async () => ({}))
-  check('#110 effort strip (default) via select omits effort', selections.at(-1).reasoningEffort === undefined)
+  sel110b({ agent: mkStateAgent('s-110e1', cur), message: reflectMsg, turn: 1 })
+  check('#110 effort strip (default) via select omits effort', selections.length === beforeB + 1 && selections.at(-1).reasoningEffort === undefined)
+  const beforeC = selections.length
   const sel110c = await mk('inherit')
-  await sel110c({ agent: mkAgent('s-110e2', reflectEvents), modelSelection: curE, turn: 1, step: 1 }, async () => ({}))
-  check('#110 effort inherit via select carries main effort', selections.at(-1).reasoningEffort === 'high')
+  sel110c({ agent: mkStateAgent('s-110e2', cur), message: reflectMsg, turn: 1 })
+  check('#110 effort inherit via select carries main effort', selections.length === beforeC + 1 && selections.at(-1).reasoningEffort === 'high')
+  const beforeD = selections.length
   const sel110d = await mk('low')
-  await sel110d({ agent: mkAgent('s-110e3', reflectEvents), modelSelection: curE, turn: 1, step: 1 }, async () => ({}))
-  check('#110 effort explicit via select carries value', selections.at(-1).reasoningEffort === 'low')
+  sel110d({ agent: mkStateAgent('s-110e3', cur), message: reflectMsg, turn: 1 })
+  check('#110 effort explicit via select carries value', selections.length === beforeD + 1 && selections.at(-1).reasoningEffort === 'low')
 }
 
-// ── #110 复测后续：turn 入口 select（首步即 delegate）+ 收尾恢复 select + CONTEXT_WINDOW 免计 ──
+// ── #110 复测后续：入队不动当前轮 + claim 入口 select（首步即 delegate）+ 收尾恢复 select + CONTEXT_WINDOW 免计 ──
 {
   const d = makeCtx()
   await applyGateOff(d.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', delegate: { model: 'prov/main' } })
-  const { setMemoryTurnEnqueuedHookForTest } = await import('./lib/index.js')
+  const claimed = d.handlers['agent/inbox/claimed']
   const selections = []
-  const mkAgent = (sid, evs) => ({ followup: () => {}, steer: () => {}, model: { select: (s) => selections.push({ ...s }), current: () => ({ ...selections.at(-1) ?? { provider: 'base', model: 'default-model', reasoningEffort: 'high' } }) }, session: { header: { id: sid } }, events: evs })
+  const mkAgent = (sid, evs) => {
+    let cur = { provider: 'base', model: 'default-model', reasoningEffort: 'high' }
+    return { followup: () => {}, steer: () => {}, model: { select: (s) => { selections.push({ ...s }); cur = { ...s } }, current: () => ({ ...cur }) }, session: { header: { cwd: ws, id: sid }, events: evs } }
+  }
   const reflectEvents = [events.turnStart(), { type: 'user/message', data: { content: [{ type: 'text', text: '[meow-memory-dream] 整理' }] } }]
   const { sendMemoryTurn } = await import('./lib/index.js')
-  // turn 入口：sendMemoryTurn 入队即 select——首步 current() 已是 delegate
+  const memMsg = { content: [{ type: 'text', text: '[meow-memory-dream] 整理' }], source: { kind: 'plugin:meow-memory' } }
+  // 入队（上一轮 turn-stopping 内）不切模型，避免污染上一轮；claim 时才切，首步 current() 已是 delegate
   const agent = mkAgent('s-110t', reflectEvents)
-  const ok = sendMemoryTurn(agent, { content: [{ type: 'text', text: '[meow-memory-dream] 整理' }], source: { kind: 'plugin:meow-memory' } }, ws, '.dsh-meow', 'tag')
-  check('#110 turn-entry select fires on enqueue (first-step delegation)', ok === true && selections.length === 1 && selections[0].provider === 'prov' && selections[0].model === 'main')
-  check('#110 turn-entry records main from current() before override', (() => { const restored = selections.at(-1); return restored !== undefined })())
+  const ok = sendMemoryTurn(agent, memMsg, ws, '.dsh-meow', 'tag')
+  check('#110 enqueue does not pre-switch model during previous turn tail', ok === true && selections.length === 0)
+  claimed({ agent, message: memMsg, turn: 1 })
+  check('#110 claim-time select puts delegate in place before first step', selections.length === 1 && selections[0].provider === 'prov' && selections[0].model === 'main')
   // 收尾恢复：turn-stopping 时 current=delegate → select 回主模型
   const stopper = d.handlers['agent/turn-stopping']
-  const agentWithHeader = { ...mkAgent('s-110t', reflectEvents), session: { header: { cwd: ws, id: 's-110t' }, events: reflectEvents } }
-  stopper({ agent: agentWithHeader, turn: 1 })
+  stopper({ agent, turn: 1 })
   check('#110 turn-end restores main model (restore no longer one step late)', selections.at(-1).provider === 'base' && selections.at(-1).model === 'default-model' && selections.at(-1).reasoningEffort === 'high', JSON.stringify(selections.at(-1)))
   // 用户轮内改选：current ≠ delegate 路由 → 不还原（走生产钩子，不替换）
   const selections2 = []
-  const agent2 = { followup: () => {}, steer: () => {}, model: { select: (s) => selections2.push(s), current: () => ({ provider: 'user-picked', model: 'other' }) }, session: { header: { cwd: ws, id: 's-110t2' }, events: reflectEvents } }
-  sendMemoryTurn(agent2, { content: [{ type: 'text', text: '[meow-memory-dream] 整理' }], source: { kind: 'plugin:meow-memory' } }, ws, '.dsh-meow', 'tag2')
+  let cur2 = { provider: 'base', model: 'default-model' }
+  const agent2 = { followup: () => {}, steer: () => {}, model: { select: (s) => { selections2.push(s); cur2 = { ...s } }, current: () => ({ ...cur2 }) }, session: { header: { cwd: ws, id: 's-110t2' }, events: reflectEvents } }
+  sendMemoryTurn(agent2, memMsg, ws, '.dsh-meow', 'tag2')
+  claimed({ agent: agent2, message: memMsg, turn: 1 })
+  agent2.model.select({ provider: 'user-picked', model: 'other' })
   stopper({ agent: agent2, turn: 1 })
-  check('#110 user-mid-turn model switch is not restored over', selections2.length === 1 && selections2.at(-1).provider === 'prov' && selections2.at(-1).model === 'main', JSON.stringify(selections2))
+  check('#110 user-mid-turn model switch is not restored over', selections2.at(-1).provider === 'user-picked' && selections2.at(-1).model === 'other' && cur2.provider === 'user-picked', JSON.stringify(selections2))
   // CONTEXT_WINDOW 免计：turn/end error 带 ContextWindowExceeded → 释放租约不烧预算
   const wsCw = mkdtempSync(join(tmpdir(), 'mm-cw-'))
   const dCw = getDb(wsCw, '.dsh-meow')
@@ -3894,14 +3912,18 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
   check('#142 explicit low overrides implicit effort', cur.reasoningEffort === 'low')
   sessionEvent(agent.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } }, time: Date.now() })
   check('#142 abort restores implicit effort', !('reasoningEffort' in cur))
-  // 8) 模型不同 → 仍走旧的整路由切换（既有 #110 行为）
+  // 8) 模型不同 → 整路由切换同样在 claim 时进行（入队不动），轮末还原主路由与档位
   const d2 = makeCtx()
   await applyGateOff(d2.ctx, { enabled: true, projectDir: '.dsh-meow', promptLang: 'zh', delegate: { model: 'other/model', effort: 'low' } })
   let cur2 = { provider: 'prov', model: 'main', reasoningEffort: 'medium' }
   const sel2 = []
   const a2 = { followup: () => {}, model: { current: () => ({ ...cur2 }), select: (s) => { sel2.push(s); cur2 = { ...s } } }, session: { header: { id: 's-142b', cwd: ws } } }
   sendMemoryTurn(a2, memoryMsg('[meow-memory-dream] 整理'), ws, '.dsh-meow', 'tag142b')
-  check('#142 different delegate model keeps legacy route switch', sel2.length === 1 && cur2.model === 'model' && cur2.reasoningEffort === 'low', JSON.stringify(sel2))
+  check('#142 different delegate model does not switch at enqueue', sel2.length === 0, JSON.stringify(sel2))
+  d2.handlers['agent/inbox/claimed']({ agent: a2, message: memoryMsg('[meow-memory-dream] 整理'), turn: 1 })
+  check('#142 different delegate model switches route at claim', sel2.length === 1 && cur2.provider === 'other' && cur2.model === 'model' && cur2.reasoningEffort === 'low', JSON.stringify(sel2))
+  d2.handlers['session/event']({ id: 's-142b', header: { id: 's-142b', cwd: ws } }, { type: 'turn/end', time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
+  check('#142 different delegate model restores main route at turn/end', cur2.provider === 'prov' && cur2.model === 'main' && cur2.reasoningEffort === 'medium', JSON.stringify(cur2))
 }
 
 // #71：反思/dream 轮结束后的普通请求不得继承 delegate 路由。宿主把每次请求的实际路由写进
