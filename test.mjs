@@ -3285,12 +3285,15 @@ check('fork session (parentSession without origin) still injects', decisionFork.
   const byName124 = Object.fromEntries(registered124.map((t) => [t.name, t]))
   const exec124 = () => ({ agent: { session: { header: { cwd: ws124, id: 's-124' } } } })
 
-  // schema 断言：required 不含 keywords；anyOf [array, string] 两处（remember/update）
+  // schema 断言：required 不含 keywords；#162 Gemini Schema 只支持单值 type，禁止 anyOf/oneOf
   const rmParams124 = byName124.memory_remember.parameters
   check('#124 remember required 不含 keywords', Array.isArray(rmParams124.required) && !rmParams124.required.includes('keywords'), JSON.stringify(rmParams124.required))
-  check('#124 remember keywords anyOf 放宽', JSON.stringify(rmParams124.properties.keywords).includes('"anyOf"') && JSON.stringify(rmParams124.properties.keywords).includes('"string"'))
+  check('#162 remember keywords 扁平 string schema', rmParams124.properties.keywords?.type === 'string' && !('anyOf' in rmParams124.properties.keywords))
+  check('#162 remember replaces 扁平 string schema', rmParams124.properties.replaces?.type === 'string' && !('anyOf' in rmParams124.properties.replaces))
   const updParams124 = byName124.memory_update.parameters
-  check('#124 update keywords anyOf 放宽', JSON.stringify(updParams124.properties.keywords).includes('"anyOf"'))
+  check('#162 update keywords 扁平 string schema', updParams124.properties.keywords?.type === 'string' && !('anyOf' in updParams124.properties.keywords))
+  const toolSchemas124 = JSON.stringify(registered124)
+  check('#162 全部工具 schema 无 anyOf/oneOf', !toolSchemas124.includes('"anyOf"') && !toolSchemas124.includes('"oneOf"'))
 
   // 逗号串形态（#124 形态 B）：归一入库
   const rB = await byName124.memory_remember.execute(

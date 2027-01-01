@@ -355,28 +355,14 @@ function rememberTool(dir: string, privacy: boolean): ToolDefinition {
         goal: { type: 'string', description: T('memory_remember.param.goal') },
         importance: { type: 'integer', default: 1, description: T('memory_remember.param.importance') },
         corrected: { type: 'boolean', default: false, description: T('memory_remember.param.corrected') },
-        // #124：keywords 不再 required（缺失时 execute 自动 bigram 提取），且类型放宽
-        // anyOf [array, string]——deepseek-v4.1-flash 实测 9 次调用 0 次写出合法数组
-        //（5 次裸逗号列表/4 次逗号串），逗号串形态 normalizeKeywords 本就支持，schema
-        // 却只允许数组（实现宽容、schema 严格），参数在宿主 JSON.parse/校验阶段就判死。
-        // 注：裸逗号列表（非法 JSON）死在宿主解析层，schema 修不到——本放宽对它是
-        // 间接引导（string 合法 → 模型更可能写出带引号的合法形态）。
-        keywords: {
-          anyOf: [
-            { type: 'array', items: { type: 'string' } },
-            { type: 'string' },
-          ],
-          description: T('memory_remember.param.keywords'),
-        },
+        // #124：keywords 不再 required（缺失时 execute 自动 bigram 提取），类型改为 string
+        // ——deepseek-v4.1-flash 实测 9 次调用 0 次写出合法数组（5 次裸逗号列表/4 次逗号串），
+        // normalizeKeywords 本就兼容逗号串与数组。不用 anyOf [array, string]：#162 Gemini
+        // 的 function_declarations 只支持单值 type，anyOf 会被拍平并丢掉 items，导致整轮 HTTP 400。
+        keywords: { type: 'string', description: T('memory_remember.param.keywords') },
         // #140：写入时顺手作废旧条目（「纠正只是又多了一条 active」的机制缺口）。
-        // 形状宽容同 keywords：数组或逗号串都收（模型常写逗号串）。
-        replaces: {
-          anyOf: [
-            { type: 'array', items: { type: 'string' } },
-            { type: 'string' },
-          ],
-          description: T('memory_remember.param.replaces'),
-        },
+        // schema 同样用 string（逗号分隔，数组由 normalizeKeywords 兼容收下）。
+        replaces: { type: 'string', description: T('memory_remember.param.replaces') },
       },
     },
     output: {
@@ -1023,13 +1009,8 @@ function updateTool(dir: string, privacy: boolean): ToolDefinition {
         importance: { type: 'integer', description: T('memory_update.param.importance') },
         goal: { type: 'string', description: T('memory_update.param.goal') },
         project: { type: 'string', description: T('memory_update.param.project') },
-        keywords: {
-          anyOf: [
-            { type: 'array', items: { type: 'string' } },
-            { type: 'string' },
-          ],
-          description: T('memory_update.param.keywords'),
-        },
+        // #162：与 memory_remember 一样使用扁平 string schema，兼容 Gemini。
+        keywords: { type: 'string', description: T('memory_update.param.keywords') },
         refuted_by: { type: 'string', description: T('memory_update.param.refuted_by') },
       },
     },
