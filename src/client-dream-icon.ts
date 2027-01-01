@@ -279,6 +279,20 @@ export function mutationsTouchSessionList(
   return records.some((r) => listRoot.contains(r.target ?? null))
 }
 
+const ACTIVE_DREAM_ICON_MANAGER_KEY = '__meowDreamIconManagerDispose'
+
+/** 停掉仍在跑的上一代图标管理器（可能来自热重载前的模块实例，见 #164）。 */
+function disposeActiveDreamIconManager(): void {
+  const holder = globalThis as unknown as Record<string, unknown>
+  const previous = holder[ACTIVE_DREAM_ICON_MANAGER_KEY]
+  if (typeof previous !== 'function') return
+  try {
+    ;(previous as () => void)()
+  } catch {
+    /* 旧管理器清理失败不挡新管理器启动 */
+  }
+}
+
 /**
  * 启动会话列表 dream 图标管理器：注入常驻 CSS + 全量对账 + SSE 增量 + DOM 兜底重放。
  * 月牙显示开关（#153）随快照到达：关着时只画「整理中」，设置页保存后经
@@ -286,6 +300,12 @@ export function mutationsTouchSessionList(
  * @returns 清理函数（插件卸载时调用：断开连接、移除 observer 与已注入图标）。
  */
 export function startDreamIconManager(): () => void {
+  // #164：同一页面只允许一个图标管理器。宿主重复 apply / 热重载未跑旧 cleanup 时，
+  // 旧管理器会带着旧的 showIcons=true 留在后台：新管理器（拿到 showIcons=false）刚把
+  // 月牙摘掉，旧管理器的 MutationObserver 120ms 后又补回来，两个 observer 来回拉锯，
+  // 表现为月牙每秒数次闪烁。新管理器启动前先停掉上一代（跨模块实例存在 globalThis，
+  // 热重载后模块重求值也能找到旧管理器）。
+  disposeActiveDreamIconManager()
   // 两张数据表都整体替换（refresh 末尾一步换入，中途不出现「空表」——await 期间被
   // dream 事件 / DOM 兜底触发的重放不会把在显示的图标闪掉）；事件回调读的是变量
   // 本身，换表后自然读到新表。
@@ -409,7 +429,8 @@ export function startDreamIconManager(): () => void {
 
   void refresh()
 
-  return () => {
+  const stop = (): void => {
+    if (disposed) return
     disposed = true // 在途的 refresh 回来后不再重放（热重载时不与新管理器抢 DOM）
     observer.disconnect()
     window.clearTimeout(timer)
@@ -418,5 +439,9 @@ export function startDreamIconManager(): () => void {
     document.removeEventListener('visibilitychange', onVisible)
     if (settingsSavedListener === onSettingsSaved) settingsSavedListener = null
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${DREAM_ICON_ATTR}], [${DREAMING_ATTR}], [${SKIPPED_ATTR}]`))) el.remove()
+    const holder = globalThis as unknown as Record<string, unknown>
+    if (holder[ACTIVE_DREAM_ICON_MANAGER_KEY] === stop) delete holder[ACTIVE_DREAM_ICON_MANAGER_KEY]
   }
+  ;(globalThis as unknown as Record<string, unknown>)[ACTIVE_DREAM_ICON_MANAGER_KEY] = stop
+  return stop
 }
