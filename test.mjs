@@ -4894,6 +4894,37 @@ rmSync(wsNoDb, { recursive: true, force: true })
   }
 
   {
+    // 重写上一轮的任务文本，不会让本轮的普通回答变成反思轮。
+    const evs = seqEvs([userEv(REFLECT_TEXT), turnStartEv(2),
+      userEv(REFLECT_TEXT, PLUGIN_MEM, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } }),
+      asstEv([{ type: 'text', text: '普通回答' }])])
+    check('#168 重写的旧指令不触发遮蔽', planReflectMask(evs, [2, 3]) === null)
+  }
+
+  // #168：替换事件 seq 在本轮，结果仍属于原调用；重剪一次也不改变归属。
+  for (const shape of ['new', 'old']) {
+    const evs = seqEvs([
+      asstEv([toolCall('reused', 'read')]), resultEv('reused', true),
+      turnStartEv(2), userEv(REFLECT_TEXT),
+      asstEv([toolCall('reused', 'memory_update', '{"id":"current"}')]), resultEv('reused'),
+    ])
+    const f = makeFakeSession(evs, { shape })
+    const prune = (seq) => f.session.append('tool/result', f.session.events[seq].data, {
+      surfaceOp: shape === 'new' ? { op: 'replace', startSeq: seq, endSeq: seq } : { op: 'replace', start: seq, end: seq },
+      sourceEventSeqs: [seq],
+    }).seq
+    const previousResult = prune(prune(1))
+    prune(prune(5))
+    const out = maskReflectTurn(f.session)
+    const visible = f.derived()
+    check(`#168 ${shape}：保留旧调用和裁剪结果，只折叠本轮调用和结果`, out.segments === 1
+      && visible.length === 3 && visible[0].seq === 0 && visible[1].seq === previousResult
+      && isReflectMaskEvent(visible[2]))
+    check(`#168 ${shape}：重发的旧失败结果不污染本轮同 id 的成功记录`,
+      visible.at(-1).data.content[0].text.includes('- memory_update {"id":"current"}'))
+  }
+
+  {
     // 6b) 外来节点夹在中间 → 多段替换，外来节点仍在 surface
     const evs = seqEvs([
       turnStartEv(2),
