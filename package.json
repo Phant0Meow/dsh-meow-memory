@@ -17,11 +17,13 @@
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
-    "./icon": "./icon.png"
+    "./icon": "./icon.png",
+    "./locale/*.json": "./locale/*.json"
   },
   "icon": "./icon.png",
   "files": [
     "icon.png",
+    "locale/*.json",
     "lib/index.js",
     "lib/index.js.map",
     "lib/client.js",
