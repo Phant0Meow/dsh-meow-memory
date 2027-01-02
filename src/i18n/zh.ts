@@ -120,9 +120,9 @@ export const zh: Record<UiKey, string> = {
   'settings.delegateModel.accountProvider': 'DeepSeek 账号',
   'settings.field.delegateEffort.label': '换用模型的思考档位',
   'settings.field.delegateEffort.hint':
-    "留空=剥离主会话的思考档位（默认，推荐：目标模型不声明思考档位时带着会直接被拒）。从列表选择 'inherit' 沿用主会话档位，或所选模型声明的思考档位；旧版宿主可手填",
-  'settings.field.delegateEffort.placeholder': '留空=剥离；inherit / low / medium / high',
-  'settings.delegateEffort.strip': '剥离主会话档位（默认）',
+    "留空=供应商默认思考档位（默认，推荐：目标模型不声明思考档位时带着会直接被拒）。从列表选择 'inherit' 沿用主会话档位，或所选模型声明的思考档位；旧版宿主可手填",
+  'settings.field.delegateEffort.placeholder': '留空=供应商默认思考档位；inherit / low / medium / high',
+  'settings.delegateEffort.strip': '供应商默认思考档位',
   'settings.delegateEffort.inherit': '沿用主会话档位（inherit）',
   'settings.delegateEffort.loading': '正在加载思考档位…',
   'settings.delegateEffort.unavailable': '当前值（模型未声明）：{value}',

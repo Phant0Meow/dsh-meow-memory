@@ -772,14 +772,14 @@ globalThis.document = {
   check('模型名不同于 id 时带 id 便于对齐配置值', optionLabel(optionsOf(modelSelect)[1]) === 'Model One (model-1)', optionLabel(optionsOf(modelSelect)[1]))
   check('留空时选中默认跟随主会话', modelSelect.props.value === '')
 
-  // 8.2 思考档位框：剥离 + inherit + 目录 default 模型声明的 efforts。
+  // 8.2 思考档位框：供应商默认思考档位 + inherit + 目录 default 模型声明的 efforts。
   const effortSelect = selectOf(base.tree, '换用模型的思考档位')
   check('思考档位框渲染为 select', effortSelect !== undefined && effortSelect.type === 'select')
   check('留空 delegate.model 时用目录 default 模型列档位',
     JSON.stringify(valuesOf(effortSelect)) === JSON.stringify(['', 'inherit', 'low', 'medium', 'high']),
     JSON.stringify(valuesOf(effortSelect)))
-  check('档位文案：剥离默认 + 沿用主会话',
-    optionLabel(optionsOf(effortSelect)[0]) === '剥离主会话档位（默认）' && optionLabel(optionsOf(effortSelect)[1]) === '沿用主会话档位（inherit）',
+  check('档位文案：供应商默认思考档位 + 沿用主会话',
+    optionLabel(optionsOf(effortSelect)[0]) === '供应商默认思考档位' && optionLabel(optionsOf(effortSelect)[1]) === '沿用主会话档位（inherit）',
     JSON.stringify(optionsOf(effortSelect).slice(0, 2).map(optionLabel)))
 
   // 8.3 档位随所选 delegate 模型变化；模型不声明档位时只留默认/inherit，旧显式值保留为禁用项。
@@ -791,7 +791,7 @@ globalThis.document = {
   const plainTree = renderDropdown({ model: 'prov-a/model-2', effort: 'high' }).tree
   const plainEffort = selectOf(plainTree, '换用模型的思考档位')
   const plainOptions = optionsOf(plainEffort)
-  check('选无 reasoning 的模型 → 只列剥离/inherit + 保留当前显式值',
+  check('选无 reasoning 的模型 → 只列供应商默认思考档位/inherit + 保留当前显式值',
     JSON.stringify(valuesOf(plainEffort)) === JSON.stringify(['', 'inherit', 'high']),
     JSON.stringify(valuesOf(plainEffort)))
   const invalidEffort = plainOptions.find((option) => option.props.value === 'high')
@@ -828,7 +828,7 @@ globalThis.document = {
   const clearPick = renderDropdown({ model: 'prov-a/model-1', effort: 'high' })
   selectOf(clearPick.tree, '换用模型的思考档位').props.onChange({ target: { value: '' } })
   await sleep(10)
-  check('选回「剥离」→ 写 delegate.effort=""', JSON.stringify(clearPick.writes) === JSON.stringify([['delegate', { model: 'prov-a/model-1', effort: '' }]]), JSON.stringify(clearPick.writes))
+  check('选回「供应商默认思考档位」→ 写 delegate.effort=""', JSON.stringify(clearPick.writes) === JSON.stringify([['delegate', { model: 'prov-a/model-1', effort: '' }]]), JSON.stringify(clearPick.writes))
 
   // 8.6 降级：加载中显示禁用占位下拉；目录不可用 / 读取失败 / 空目录回退原文本框。
   const loadingTree = renderDropdown({ model: '', effort: '' }, { status: 'loading', value: null, error: null }).tree
