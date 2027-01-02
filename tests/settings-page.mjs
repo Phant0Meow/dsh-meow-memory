@@ -285,6 +285,14 @@ console.log('=== 4. 双版本挂载（settingsScope / configForms）===')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** 有上限地等条件成立，返回最终是否成立。等真实定时器不能靠固定 sleep：Windows 上 setInterval(5)
+ *  实际按系统时钟节拍走（一跳 15ms 上下），机器忙时更慢，固定等 60ms 会偶发误报。 */
+const waitFor = async (pred, timeoutMs = 3000, stepMs = 10) => {
+  const deadline = Date.now() + timeoutMs
+  while (!pred() && Date.now() < deadline) await sleep(stepMs)
+  return pred()
+}
+
 /** slots 服务桩：记录每次 register 的 {options, component}，inject 同步回调（真实外壳语义）。 */
 function makeSlots() {
   const registrations = []
@@ -372,7 +380,7 @@ function makeFormStub() {
   const ctx = ctxWithGet({ get configForms() { calls += 1; return calls > 3 ? { get: () => form } : undefined } }, slots)
   const disposeLeg = settings.applySettingsPage(ctx, { pollMs: 5, maxPollAttempts: 200 })
   check('configForms 缺席期间不注册', registrations.length === 0, String(registrations.length))
-  await sleep(60)
+  await waitFor(() => registrations.length > 0)
   check('configForms 就绪后轮询挂页', registrations.some((r) => r.options.name === 'settings.section' && r.options.inject().scope === form), String(registrations.length))
   disposeLeg()
   const afterDispose = registrations.length
