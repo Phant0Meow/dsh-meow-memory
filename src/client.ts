@@ -1076,7 +1076,7 @@ export function apply(ctx: any): () => void {
   // 服务）。服务可能比本插件晚就绪（#156 冷启动竞态）：拿不到先不注册、有界轮询，
   // 服务一到就补上；真·旧宿主轮询到期后放弃。
   safePush('工作区信任菜单', () => startTrustMenu(ctx))
-  // 设置页「喵记忆」标签页（settings.section 顶级分区，0.1.6/0.1.7 双版本）：
+  // 设置页「猫猫记忆」标签页（settings.section 顶级分区，0.1.6/0.1.7 双版本）：
   // 服务缺失、轮询超时或注册失败只警告，不影响折叠/图标。
   try {
     disposers.push(applySettingsPage(ctx))

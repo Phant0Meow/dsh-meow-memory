@@ -335,7 +335,7 @@ Object.assign(config.meta, { volatile: true })
 
 export { config as Config }
 
-// ── 设置页（喵记忆标签页）的数据底座 ──────────────────────────────────────────
+// ── 设置页（猫猫记忆标签页）的数据底座 ──────────────────────────────────────────
 //
 // installSettingsSection(ctx, SETTINGS_NS, ...) 在 applyInner 最前面调用；标签页
 // （client/settings-page.ts）经 settingsScope.bind({namespace}) 读写 user 层，
@@ -1007,7 +1007,7 @@ function hotSwitchHomeDir(ctx: Context, config: unknown, get: (() => unknown) | 
 }
 
 async function applyInner(ctx: Context, config: unknown): Promise<void> {
-  // ── 设置页命名空间（喵记忆标签页的数据底座）──
+  // ── 设置页命名空间（猫猫记忆标签页的数据底座）──
   // installSettingsSection 必须先于 resolveConfig，但「先注册」≠「注册时同步回填」——
   // inject 回调是异步的（见下），所以 resolve 之前必须显式等 source 就绪。
   // 三层模型：CONFIG_DEFAULTS（默认）< patch config（0.1.6 手编层，config 参数里已

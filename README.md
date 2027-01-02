@@ -72,7 +72,7 @@ dsh plugin --profile web add github:coutogilson/dsh-meow-memory
 
 ## ⚙️ 配置
 
-所有字段均可选（profile patch 或 `cordis.patch.yml`）。**也可以不手编文件**：DSH 设置页里有本插件的「喵记忆」标签页（与「通用」「模型」平级），下面这些项全部图形化可改、字段级保存、可单项恢复默认（恢复默认 = 回到插件出厂默认，不受 patch 基线影响）；保存后热重载/重启 meow-memory 插件生效（例外：`dream.showIcons` 只管会话列表的月牙图标显示，保存即生效）。
+所有字段均可选（profile patch 或 `cordis.patch.yml`）。**也可以不手编文件**：DSH 设置页里有本插件的「猫猫记忆」标签页（与「通用」「模型」平级），下面这些项全部图形化可改、字段级保存、可单项恢复默认（恢复默认 = 回到插件出厂默认，不受 patch 基线影响）；保存后热重载/重启 meow-memory 插件生效（例外：`dream.showIcons` 只管会话列表的月牙图标显示，保存即生效）。
 
 ```yaml
 - id: meow-memory

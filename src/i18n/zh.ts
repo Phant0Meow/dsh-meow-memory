@@ -56,11 +56,11 @@ export const zh: Record<UiKey, string> = {
   'part.modeFailed': '切换记忆参与模式失败，请重试',
 
   // ── 设置页 ────────────────────────────────────────────────────────────────
-  'settings.title': '喵记忆',
+  'settings.title': '猫猫记忆',
   'settings.starLink': '如果用着顺手，Github给个小星星嘛，喵呜～',
   'settings.summary':
     '跨会话记忆插件的全部设置。改动保存在 DSH 设置里（字段级，「恢复默认」= 回到插件出厂默认，不受 patch 装配基线影响）；生效需要热重载/重启 meow-memory 插件。',
-  'settings.loading': '喵记忆配置加载中…',
+  'settings.loading': '猫猫记忆配置加载中…',
   'settings.unavailable': '当前连接不支持设置写入（仅本机回环连接可编辑）。',
   'settings.readonly': '当前连接为只读（设置写入仅限本机回环连接）。',
   'settings.saved': '已保存 ✓ 热重载/重启 meow-memory 插件后生效',

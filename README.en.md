@@ -88,7 +88,7 @@ The plugin never hardcodes a version: it probes host capabilities at runtime, so
 
 ## ⚙️ Configuration
 
-All fields are optional (profile patch or `cordis.patch.yml`). **You don't have to hand-edit files**: the DSH settings page has a dedicated "喵记忆" tab for this plugin (peer of General/Models/Plugins) where every option below is editable in place, saved per-field with one-click restore-to-default (restoring means the plugin's built-in factory default, not the patch baseline); reload/restart the meow-memory plugin after saving for changes to take effect (exception: `dream.showIcons` only controls the session-list moon icons and takes effect on save).
+All fields are optional (profile patch or `cordis.patch.yml`). **You don't have to hand-edit files**: the DSH settings page has a dedicated "Meow memory" tab for this plugin (peer of General/Models/Plugins) where every option below is editable in place, saved per-field with one-click restore-to-default (restoring means the plugin's built-in factory default, not the patch baseline); reload/restart the meow-memory plugin after saving for changes to take effect (exception: `dream.showIcons` only controls the session-list moon icons and takes effect on save).
 
 ```yaml
 - id: meow-memory

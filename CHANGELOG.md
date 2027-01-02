@@ -2,6 +2,13 @@
 
 ## 未发布
 
+### 新增：插件图标与显示名「猫猫记忆」
+
+- 插件管理器（已安装行 / 卡片 / 详情页）显示图标：包根 `icon.png`（256×256、白底圆角、约 12 KB），`package.json` 顶层 `icon` 与 `exports["./icon"]` 同时声明，`files` 白名单带上。宿主从已安装包的 `package.json` `icon`（或 `./icon` 导出）读图，限 SVG/PNG/JPEG/WebP、≤ 256 KiB、必须留在包内，转成 data URL 给界面；读元数据没有缓存，改完下次列清单即生效，不用重启。两处同时声明是为了旧宿主与市场索引（dshopen.org 直接转存 npm 包里的 icon）都能拿到。
+- 显示名：新增 `locale/en.json`（`meta.title`：Meow memory）与 `locale/zh.json`（`meta.title`：猫猫记忆），导出 `./locale/*.json` 并随包发布。宿主以 `locale/en.json` 为锚点读各语言 `meta.title`，按界面语言回退 `zh → en`，缺省回落到包名 `meow-memory`。只设 title，description 仍回落 `package.json`。
+- 设置页标签页统一改名：`settings.title`「喵记忆」→「猫猫记忆」，`settings.loading` 同步，与插件管理器显示名口径一致（英文 / 葡语仍是 Meow memory）。README 与配置参考里提到标签页的地方一并更新，英文文档原先残留的中文标签名改为 "Meow memory"。
+- 测试：`tests/settings-page.mjs` 的标签 / 页面标题断言随改名更新。
+
 ### 修复：已经停在整理模型上的会话升级后仍不回主模型（#171）
 
 - 现象：报告人在 0.44 上发现「指定整理任务模型后，对话过程中触发整理，主会话停留在辅助模型」。v0.45.0 已把切换移到 claim 时刻、修好了**进程内**的切回；但切回靠的配对表（`delegateRestore`）只在内存里，而 `agent.model.select()` 写进会话日志的 `model/selection` 是持久化的——凡是切过去之后配对丢了，会话就永久停在整理模型上，0.45.0 不会自愈：
