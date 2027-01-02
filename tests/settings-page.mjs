@@ -1044,5 +1044,52 @@ globalThis.document = {
   throwingSource.dispose()
 }
 
+console.log('=== 8. 全局空闲才整理（#170）：字段渲染 + 写入 ===')
+settings.setUiLocaleForTest('zh')
+{
+  /** 可写 scope 桩：set 落到 user 层并记录每次写入。 */
+  const makeScope170 = ({ user: user0 = {} } = {}) => {
+    let user = structuredClone(user0)
+    const sets = []
+    return {
+      sets,
+      subscribe: () => () => {},
+      getSnapshot: () => ({ status: 'ready', value: { enabled: true, dream: { enabled: true, idleMinutes: 180, requireAllIdle: user.dream?.requireAllIdle ?? false } }, user, base: {}, writable: true, mode: 'user' }),
+      set: async (key, value) => { sets.push({ key, value }); user = { ...user, [key]: value }; return true },
+      unset: async () => true,
+    }
+  }
+  const row170 = (tree) => collect153(tree, (n) => n.type === 'div' && n.props?.key === 'requireAllIdle' && n.props?.className === 'meowmm_set_row')[0]
+  const box170 = (tree) => collect153(row170(tree), (n) => n.type === 'input' && n.props?.type === 'checkbox')[0]
+  const scope = makeScope170()
+  const page = settings.MemorySettingsSection({ scope })
+  const dreamCard = collect153(page, (n) => n.type === 'div' && n.props?.className === 'meowmm_set_card' && texts(n).includes('空闲整理（dream）'))[0]
+  const rowKeys = collect153(dreamCard, (n) => n.type === 'div' && n.props?.className === 'meowmm_set_row').map((n) => n.props?.key)
+  check('#170 开关行在 dream 分组卡片里、紧跟在空闲分钟数后面', rowKeys.includes('requireAllIdle') && rowKeys.indexOf('requireAllIdle') === rowKeys.indexOf('idleMinutes') + 1, JSON.stringify(rowKeys))
+  const textsOff = texts(row170(page))
+  check('#170 出厂值关：复选框不勾、「默认」徽标、无恢复默认按钮', box170(page)?.props.checked === false && textsOff.includes('默认') && !textsOff.includes('已覆盖') && collect153(row170(page), (n) => n.type === 'button').length === 0)
+  check('#170 zh 文案：标签 + 说明（所有窗口空闲才整理、手动不受限）', textsOff.includes('全局空闲才整理') && textsOff.some((s) => s.includes('所有窗口都空闲满')) && textsOff.some((s) => s.includes('手动 /dream 不受限')))
+  settings.setUiLocaleForTest('en')
+  const textsEn = texts(row170(settings.MemorySettingsSection({ scope })))
+  check('#170 en 文案', textsEn.includes('Require all windows idle') && textsEn.some((s) => s.includes('manual /dream is unaffected')))
+  settings.setUiLocaleForTest('pt-br')
+  const textsPt = texts(row170(settings.MemorySettingsSection({ scope })))
+  check('#170 pt-br 文案', textsPt.includes('Exigir que todas as janelas estejam ociosas') && textsPt.some((s) => s.includes('não é afetado')))
+  settings.setUiLocaleForTest('zh')
+
+  // 勾选 → 只写 dream.requireAllIdle=true（不带出别的子键）→ 重渲染显示已保存值与「已覆盖」。
+  await box170(page).props.onChange({ target: { checked: true } })
+  check('#170 勾选 → 只写 dream.requireAllIdle=true', scope.sets.length === 1 && scope.sets[0].key === 'dream' && JSON.stringify(scope.sets[0].value) === JSON.stringify({ requireAllIdle: true }), JSON.stringify(scope.sets))
+  const pageOn = settings.MemorySettingsSection({ scope })
+  check('#170 开着：复选框勾上、徽标「已覆盖」、出现恢复默认按钮', box170(pageOn)?.props.checked === true && texts(row170(pageOn)).includes('已覆盖') && collect153(row170(pageOn), (n) => n.type === 'button').length === 1)
+  // 恢复默认 → 写回出厂值 false。
+  await collect153(row170(pageOn), (n) => n.type === 'button')[0].props.onClick()
+  check('#170 恢复默认 → 写回出厂值 false', scope.sets.length === 2 && JSON.stringify(scope.sets[1].value) === JSON.stringify({ requireAllIdle: false }) && scope.getSnapshot().user.dream?.requireAllIdle === false, JSON.stringify(scope.sets))
+
+  // 视图里没有该字段（旧 base / 旧宿主）：按关显示。
+  const pageLegacy = settings.MemorySettingsSection({ scope: { subscribe: () => () => {}, getSnapshot: () => ({ status: 'ready', value: { enabled: true, dream: { enabled: true } }, user: {}, base: {}, writable: true, mode: 'user' }), set: async () => true, unset: async () => true } })
+  check('#170 视图里没有该字段 → 按关显示', box170(pageLegacy)?.props.checked === false)
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

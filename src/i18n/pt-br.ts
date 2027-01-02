@@ -132,6 +132,8 @@ export const ptBr: Record<UiKey, string> = {
   'settings.field.dreamEnabled.label': 'Ligar a consolidação ociosa',
   'settings.field.dream.idleMinutes.label': 'Minutos de ociosidade',
   'settings.field.dream.idleMinutes.hint': 'Uma janela ociosa por esses minutos já permite um dream',
+  'settings.field.dream.requireAllIdle.label': 'Exigir que todas as janelas estejam ociosas',
+  'settings.field.dream.requireAllIdle.hint': 'Ligado = o dream só começa quando todas as janelas, exceto a própria candidata e as que estão consolidando, ficam ociosas por "Minutos de ociosidade" (janelas antigas não são consolidadas enquanto você trabalha em outra janela); desligado = cada janela é avaliada sozinha. Só vale para o gatilho automático; o /dream manual não é afetado. Enquanto alguma janela continuar ativa, janelas antigas podem passar do limite de 24 h sem dream',
   'settings.field.dream.suppressWindows.label': 'Janelas de supressão em horário de pico',
   'settings.field.dream.suppressWindows.hint': '"HH:MM-HH:MM" separados por vírgula; dentro dessas janelas nenhum dream é disparado',
   'settings.field.dream.suppressLeadMinutes.label': 'Supressão extra antes do pico (minutos)',

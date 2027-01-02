@@ -83,6 +83,7 @@ Todos os campos são opcionais (patch do profile ou `cordis.patch.yml`). **Tamb�
     dream:
       enabled: true
       idleMinutes: 180      # janela ociosa por ≥180 minutos (3 horas) permite o dream
+      requireAllIdle: false # true = dream só quando todas as janelas estiverem ociosas por esse tempo (#170); padrão: cada janela por si
 ```
 
 **Todos os campos, tipos e padrões estão em [docs/configuration-reference.md](docs/configuration-reference.md)**, incluindo `titleMax` / `autoMigrate` / `homeDir` / `disabledWorkspaces` / `backup` / `delegate`.

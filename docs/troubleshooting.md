@@ -80,6 +80,7 @@ Check in order:
 | Possible cause | Explanation |
 |---|---|
 | The window has not been idle long enough | A window becomes eligible after ≥ `idleMinutes` (default **180 min = 3 hours**) idle |
+| "Require all windows idle" is on and another window is still active | With `dream.requireAllIdle` (off by default) on, every window except this one and the ones currently dreaming must have been idle for `idleMinutes` too. The candidate's workspace `dream-debug.log` has a `dream global-gate-blocked … by=<active window>` line naming the window that blocks it; it fires on the next check cycle once every window is quiet |
 | It is inside a peak-hour window | **Peak-hour suppression** (computed in `timeZone`, default Asia/Shanghai): `suppressWindows` defaults to 09:00–12:00 and 14:00–18:00, plus the `suppressLeadMinutes` (default 15) before each starts. It fires on the next check cycle after the peak ends |
 | The window is skipped | Restore it from the "…" menu on its session row |
 | The window is too old or archived | Old windows (no live agent, >24h) and archived sessions are left alone |

@@ -32,6 +32,9 @@ All fields are optional (profile patch or `cordis.patch.yml`). **You don't have 
     dream:
       enabled: true
       idleMinutes: 180        # window is dream-eligible after ≥180 min (3 h) idle
+      requireAllIdle: false   # #170: true = automatic dreams wait until every window
+                              # except the candidate and dreaming ones has been idle
+                              # for idleMinutes; false = each window on its own
       suppressWindows:        # peak-hour suppression (computed in timeZone, "HH:MM")
         - start: '09:00'      #   API peak-tariff hours
           end: '12:00'
@@ -117,6 +120,7 @@ Changing it migrates the old directory automatically (same-volume move / cross-v
 |---|---|---|---|
 | `dream.enabled` | bool | `true` | Whether automatic consolidation is allowed |
 | `dream.idleMinutes` | number ≥1 | `180` | Idle minutes before a window becomes dream-eligible |
+| `dream.requireAllIdle` | bool | `false` | Require all windows idle (#170). `true`: an automatic dream is released only when every window in `window-index` — except the candidate itself and windows currently dreaming (holding a lease) — has been idle for `idleMinutes`, so old windows are not consolidated while you work in another window. Archived sessions, disabled / untrusted workspaces and workspaces without a memory db are not counted. `false`: each window is judged on its own (the default, independent of global / other-window activity). **Automatic triggers only**: a dream in progress is never interrupted, expired leases are still recovered, and manual `/dream` / `memory_dream` are unaffected. Undecidable states (db cannot be opened, odd timestamps) count as idle and never block. When blocked, the candidate's workspace `dream-debug.log` gets `dream global-gate-blocked sid=… by=… idle=…s (#170)` (`by=` is the window still active). Cost: while some window keeps being active, old windows may pass the 24 h limit without a dream. **Consumed by the sweep; takes effect live** |
 | `dream.suppressWindows` | `{start,end}[]` | `09:00–12:00`, `14:00–18:00` | Suppression windows (computed in `timeZone`) inside which dream does not trigger |
 | `dream.suppressLeadMinutes` | number 0–120 | `15` | Extra non-triggering minutes before each suppression window starts |
 | `dream.checkMinutes` | number ≥1 | `15` | Check cycle |

@@ -74,6 +74,12 @@ try {
   check('#153 空输入深填 dream.showIcons=true', empty.value?.dream?.showIcons === true, `showIcons=${String(empty.value?.dream?.showIcons)}`)
   const offResult = Config['~standard'].validate({ dream: { showIcons: false } })
   check('#153 dream.showIcons=false 原样透传、无 issues', !offResult.issues && offResult.value?.dream?.showIcons === false, JSON.stringify(offResult.issues ?? []))
+
+  // #170：dream.requireAllIdle 同理必须在 schema 里声明（否则设置页保存的开关会被剥掉）。
+  // 默认深填 false（=现状不变：逐窗口独立判定），true 原样透传。
+  check('#170 空输入深填 dream.requireAllIdle=false', empty.value?.dream?.requireAllIdle === false, `requireAllIdle=${String(empty.value?.dream?.requireAllIdle)}`)
+  const onResult = Config['~standard'].validate({ dream: { requireAllIdle: true } })
+  check('#170 dream.requireAllIdle=true 原样透传、无 issues', !onResult.issues && onResult.value?.dream?.requireAllIdle === true, JSON.stringify(onResult.issues ?? []))
 } catch (error) {
   failed++
   console.log(`  FAIL  测试装挂失败 — ${error instanceof Error ? error.message : error}`)

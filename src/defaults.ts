@@ -44,6 +44,9 @@ export const CONFIG_DEFAULTS = {
   dream: {
     enabled: true,
     idleMinutes: 180,
+    /** #170：全局空闲门（默认关=各窗口独立判定，现状不变）。开着时除候选窗口自己和正在
+     *  整理的窗口外，所有窗口都空闲满 idleMinutes 才允许自动整理。扫描链消费，热生效。 */
+    requireAllIdle: false,
     suppressWindows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
     suppressLeadMinutes: 15,
     checkMinutes: 15,

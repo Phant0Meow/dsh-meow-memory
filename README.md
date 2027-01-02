@@ -85,6 +85,7 @@ dsh plugin --profile web add github:coutogilson/dsh-meow-memory
     dream:
       enabled: true
       idleMinutes: 180     # 窗口空闲 ≥180 分钟（3 小时）允许 dream
+      requireAllIdle: false # true=所有窗口都空闲满 idleMinutes 才整理（#170）；默认各窗口独立判定
 ```
 
 **完整字段、类型与默认值见 [docs/配置参考.md](docs/配置参考.md)**，含 `titleMax` / `autoMigrate` / `homeDir` / `disabledWorkspaces` / `backup` / `delegate` 等全部配置项。

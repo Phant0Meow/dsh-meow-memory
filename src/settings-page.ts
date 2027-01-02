@@ -163,6 +163,8 @@ const FIELDS: GroupSpec[] = [
     fields: [
       { key: 'enabled', sub: 'dream', label: 'settings.field.dreamEnabled.label', type: 'bool' },
       { key: 'idleMinutes', sub: 'dream', label: 'settings.field.dream.idleMinutes.label', type: 'num', hint: 'settings.field.dream.idleMinutes.hint' },
+      // #170：全局空闲门——开着时别的窗口还在活动就不自动整理（host 侧扫描链消费，热生效）。
+      { key: 'requireAllIdle', sub: 'dream', label: 'settings.field.dream.requireAllIdle.label', type: 'bool', hint: 'settings.field.dream.requireAllIdle.hint' },
       { key: 'suppressWindows', sub: 'dream', label: 'settings.field.dream.suppressWindows.label', type: 'str', hint: 'settings.field.dream.suppressWindows.hint', placeholder: '09:00-12:00, 14:00-18:00' },
       { key: 'suppressLeadMinutes', sub: 'dream', label: 'settings.field.dream.suppressLeadMinutes.label', type: 'num' },
       { key: 'checkMinutes', sub: 'dream', label: 'settings.field.dream.checkMinutes.label', type: 'num' },

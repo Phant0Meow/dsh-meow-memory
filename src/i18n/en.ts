@@ -141,6 +141,8 @@ export const en: Record<UiKey, string> = {
   'settings.field.dreamEnabled.label': 'Idle consolidation switch',
   'settings.field.dream.idleMinutes.label': 'Idle minutes',
   'settings.field.dream.idleMinutes.hint': 'A window idle for this many minutes allows a dream',
+  'settings.field.dream.requireAllIdle.label': 'Require all windows idle',
+  'settings.field.dream.requireAllIdle.hint': 'On = a dream starts only when every window except the candidate itself and the windows currently dreaming has been idle for "Idle minutes" (old windows are not consolidated while you work in another window); off = each window is judged on its own. Automatic triggers only; manual /dream is unaffected. While some window keeps being active, old windows may pass the 24 h limit without a dream',
   'settings.field.dream.suppressWindows.label': 'Peak-hour suppression windows',
   'settings.field.dream.suppressWindows.hint': 'Comma-separated "HH:MM-HH:MM"; no dream is triggered inside these windows',
   'settings.field.dream.suppressLeadMinutes.label': 'Extra suppression before peak (minutes)',

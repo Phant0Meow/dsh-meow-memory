@@ -21,6 +21,10 @@
  *   09:00–12:00、14:00–18:00，API 峰谷电价峰时，及各自开始前 15 分钟）时不触发，
  *   等峰时结束后的下一个检查周期自然触发。进行中的 dream 不打断，只挡新启动；
  *   手动 memory_dream 不受峰时抑制。
+ * - 全局空闲门（#170，`dream.requireAllIdle`，默认关）：开着时再加一道门——除候选窗口
+ *   自己和正在 dream（持租约）的窗口外，windowIndex 里所有窗口都得空闲满 idleMinutes
+ *   才放行自动 dream（「整个应用安静满 idleMinutes 才整理」），用户在别的窗口干活时
+ *   旧窗口不整理。默认关 = 逐窗口独立判定（与全局/其他窗口活动无关）不变；手动同样不受限。
  * - 串行：同一时刻只有一个进行中的 dream 任务；旧窗口（进程重启后无 live agent）
  *   会尝试从 session persistence 恢复 agent 再照常 dream（2026-09-01 用户拍板：
  *   符合条件就自动触发，不需要人碰窗口；恢复失败只记日志降级，绝不新建会话）。
@@ -797,6 +801,10 @@ export interface DreamConfig {
   enabled: boolean
   /** 窗口空闲多少分钟后允许 dream（用户拍板 2026-08-19：3 小时 = 180 分钟）。 */
   idleMinutes: number
+  /** #170：全局空闲门——true 时除候选窗口自己和正在 dream（持租约）的窗口外，windowIndex
+   *  里所有窗口都得空闲满 idleMinutes 才放行自动 dream。默认 false = 现状：逐窗口独立
+   *  判定，别的窗口活跃与否无关。只挡自动触发，手动 /dream 与 memory_dream 不受限。 */
+  requireAllIdle: boolean
   checkMinutes: number
   /** 抑制时段（目标时区，"HH:MM-HH:MM"）：这些时段内不触发 dream。
    *  默认=API 峰谷电价峰时（09:00–12:00、14:00–18:00）。 */
@@ -993,8 +1001,9 @@ const autoDreamSkipWindows = new Set<string>()
 /** resolveAgent 返回形状告警去重（进程级）：形状不认识的宿主每个窗口只记一次日志。 */
 const resumeShapeWarned = new Set<string>()
 
-/** 返回是否已启动一次 dream。 */
-export async function resumeAndDream(ctx: Context, sessionId: string, workspace: string, dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig): Promise<boolean> {
+/** 返回是否已启动一次 dream。readGate（#170 全局空闲门）传了就在启动前现读再判——
+ *  调用方按 cfg.requireAllIdle 决定传不传。 */
+export async function resumeAndDream(ctx: Context, sessionId: string, workspace: string, dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig, readGate?: () => GlobalIdleGate): Promise<boolean> {
   const log = (msg: string): void => dreamLog(workspace, dir, msg)
   const sid = shortSessionId(sessionId)
   if (resumeInFlight.has(sessionId)) return false
@@ -1061,6 +1070,14 @@ export async function resumeAndDream(ctx: Context, sessionId: string, workspace:
     const w = db.getWindow(sessionId)
     if (!w || !windowNeedsDream(w)) return false // 恢复期间超 24h / 已 dream 过
     if (Date.now() - w.last_event_time < cfg.idleMinutes * 60_000) return false // 恢复期间窗口被碰，空闲不足
+    // #170 全局空闲门：恢复期间别的窗口可能被碰（扫描时的快照已经过时），启动前现读再判。
+    if (readGate !== undefined) {
+      const blocker = readGate()(sessionId)
+      if (blocker !== null) {
+        log(globalGateBlockedLine(sessionId, blocker))
+        return false
+      }
+    }
     if (db.getDreamLease(sessionId) !== null) return false // 恢复期间别处已启动 dream
     return startWindowDream(ctx, agent as { session?: { header?: { id?: string } } }, workspace, dir, onDreamState, cfg.rulesReviewDays)
   } catch (error) {
@@ -1075,15 +1092,27 @@ export async function resumeAndDream(ctx: Context, sessionId: string, workspace:
   }
 }
 
-/** dream 自动扫描单轮（scheduleDream 定时驱动；导出供测试直调）。
- *  峰时抑制/全局检查门在 scheduleDream 里，这里只做窗口遍历与启动。
- *  每轮最多 start 一个窗口（start 成功即返回，剩余下周期继续——清积压限速）。
- *  #139：按工作区分组、每组的读判定走 withTempDb（读完即关）——扫描不该让每个历史
- *  工作区的记忆库常驻句柄（Windows 上常驻句柄 = 项目文件夹删不掉/挪不动）。真正要
- *  起 dream 时 startWindowDream 内部会走 getDb 建常驻句柄（dream 期间需要一个活的
- *  连接给心跳/推进用），那是必要占用。 */
-export function dreamSweepOnce(ctx: Context, cfg: DreamConfig, dir: string, windowIndex: Map<string, string>, onDreamState?: DreamStateCallback, workspaceDisabled?: (ws: string) => boolean): void {
-  // 已归档会话集合（registry 全局归档；服务不可用时跳过检查）
+// ── 全局空闲门（#170）────────────────────────────────────────────────────────
+
+/** 全局空闲门的拦截原因：哪个窗口还在活动、它空闲了多久。 */
+export interface IdleGateBlocker {
+  sessionId: string
+  workspace: string
+  idleMs: number
+}
+
+/** 本回合的全局空闲门：candidateSid 之外还有「没在 dream、且空闲不足 idleMinutes」的
+ *  窗口 → 返回它；都安静 → null。 */
+export type GlobalIdleGate = (candidateSid: string) => IdleGateBlocker | null
+
+/** 被拦截时的日志行（两条启动点同款）。 */
+function globalGateBlockedLine(sessionId: string, blocker: IdleGateBlocker): string {
+  return `dream global-gate-blocked sid=${shortSessionId(sessionId)} by=${shortSessionId(blocker.sessionId)} idle=${Math.round(blocker.idleMs / 1000)}s (#170)`
+}
+
+/** 已归档会话集合（registry 全局归档；服务不可用时为空 = 不做归档过滤）。
+ *  dreamSweepOnce 与全局空闲门共用同一口径。 */
+function archivedSessionIds(ctx: Context): Set<string> {
   const archived = new Set<string>()
   try {
     const reg = (ctx as { get?: (name: string) => unknown }).get?.('workspaceRegistry') as
@@ -1093,6 +1122,68 @@ export function dreamSweepOnce(ctx: Context, cfg: DreamConfig, dir: string, wind
   } catch {
     /* workspaceRegistry 不可用：不做归档过滤 */
   }
+  return archived
+}
+
+/** 读一遍 windowIndex 里所有窗口的活跃度，返回本回合的全局空闲门（#170）。
+ *  语义（报告人 SlateryGit 的设计）：候选窗口自己空闲够还不够，除它自己和正在 dream
+ *  （持租约）的窗口外，其余窗口也都得空闲满 idleMinutes 才放行——用户在别的窗口干活时
+ *  旧窗口不整理。豁免与扫描同口径：已归档会话（当不存在）、停用工作区（#28：连库都不开）、
+ *  没有记忆库的工作区（#160：不为判定建库）。
+ *  判不出来的一律按「空闲」算、不拦：库打不开（扫描同样跳过它）、时间戳不是数字（#135
+ *  规范化不了的脏值 / claimDream 的 0 哨兵）、甚至落在未来（别的机器时钟漂移写进共享库）。
+ *  门只在该拦的时候拦——坏数据不能把 dream 挡死（v0.13.0 全局活动门「任意窗口活跃挡死
+ *  所有窗口」的教训）。
+ *  读法与扫描同款：只开库已存在的工作区，withTempDb 读完即关（#139 不常驻句柄）。 */
+export function readGlobalIdleGate(
+  ctx: Context,
+  cfg: DreamConfig,
+  dir: string,
+  windowIndex: Map<string, string>,
+  now = Date.now(),
+  workspaceDisabled?: (ws: string) => boolean,
+): GlobalIdleGate {
+  const need = cfg.idleMinutes * 60_000
+  const archived = archivedSessionIds(ctx)
+  const byWorkspace = new Map<string, string[]>()
+  for (const [sessionId, workspace] of windowIndex) {
+    if (archived.has(sessionId)) continue // 已归档 = 当不存在
+    if (workspaceDisabled?.(workspace) === true) continue // 工作区停用（#28）：连库都不开
+    const list = byWorkspace.get(workspace)
+    if (list === undefined) byWorkspace.set(workspace, [sessionId])
+    else list.push(sessionId)
+  }
+  const entries: Array<{ sessionId: string; workspace: string; idleMs: number; leased: boolean }> = []
+  for (const [workspace, sessionIds] of byWorkspace) {
+    if (!existsSync(memoryDbPath(workspace, dir))) continue // #160：不为判定建库
+    try {
+      withTempDb(workspace, dir, (db) => {
+        for (const sessionId of sessionIds) {
+          const t = db.getWindow(sessionId)?.last_event_time
+          const idleMs = typeof t === 'number' && Number.isFinite(t) && t > 0 && t <= now + 60_000 ? Math.max(0, now - t) : Number.POSITIVE_INFINITY
+          entries.push({ sessionId, workspace, idleMs, leased: db.getDreamLease(sessionId) !== null })
+        }
+      })
+    } catch {
+      /* 该工作区库不可用（被占用/损坏）：扫描同样跳过它，门也不拿它当依据 */
+    }
+  }
+  return (candidateSid) => entries.find((e) => e.sessionId !== candidateSid && !e.leased && e.idleMs < need) ?? null
+}
+
+/** dream 自动扫描单轮（scheduleDream 定时驱动；导出供测试直调）。
+ *  峰时抑制/全局检查门在 scheduleDream 里，这里只做窗口遍历与启动。
+ *  每轮最多 start 一个窗口（start 成功即返回，剩余下周期继续——清积压限速）。
+ *  #139：按工作区分组、每组的读判定走 withTempDb（读完即关）——扫描不该让每个历史
+ *  工作区的记忆库常驻句柄（Windows 上常驻句柄 = 项目文件夹删不掉/挪不动）。真正要
+ *  起 dream 时 startWindowDream 内部会走 getDb 建常驻句柄（dream 期间需要一个活的
+ *  连接给心跳/推进用），那是必要占用。 */
+export function dreamSweepOnce(ctx: Context, cfg: DreamConfig, dir: string, windowIndex: Map<string, string>, onDreamState?: DreamStateCallback, workspaceDisabled?: (ws: string) => boolean): void {
+  const archived = archivedSessionIds(ctx)
+  // #170 全局空闲门：开着时本回合先把所有窗口的活跃度读成一个快照，候选窗口启动前拿它判定。
+  // 恢复链（resumeColdWindows）在扫描之后异步跑，届时每次现读。
+  const readGate = (): GlobalIdleGate => readGlobalIdleGate(ctx, cfg, dir, windowIndex, Date.now(), workspaceDisabled)
+  const idleGate = cfg.requireAllIdle === true ? readGate() : undefined
   const byWorkspace = new Map<string, string[]>()
   for (const [sessionId, workspace] of windowIndex) {
     if (archived.has(sessionId)) continue // 已归档 = 当不存在
@@ -1112,22 +1203,22 @@ export function dreamSweepOnce(ctx: Context, cfg: DreamConfig, dir: string, wind
     let started = false
     try {
       withTempDb(workspace, dir, (db) => {
-        started = sweepWorkspaceSessions(ctx, cfg, db, workspace, sessionIds, dir, cold, onDreamState)
+        started = sweepWorkspaceSessions(ctx, cfg, db, workspace, sessionIds, dir, cold, onDreamState, idleGate)
       })
     } catch {
       continue // 该工作区库不可用（被占用/损坏）：跳过，下轮再试
     }
     if (started) return // 一轮一个窗口
   }
-  void resumeColdWindows(ctx, cold, dir, onDreamState, cfg)
+  void resumeColdWindows(ctx, cold, dir, onDreamState, cfg, idleGate === undefined ? undefined : readGate)
 }
 
 /** 逐个恢复冷窗口，真正起了一个 dream 就停（#155：一轮一个窗口）。恢复失败 / 无可整理的
  *  窗口不占名额，继续试下一个。 */
-async function resumeColdWindows(ctx: Context, cold: readonly ColdWindow[], dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig): Promise<void> {
+async function resumeColdWindows(ctx: Context, cold: readonly ColdWindow[], dir: string, onDreamState: DreamStateCallback | undefined, cfg: DreamConfig, readGate?: () => GlobalIdleGate): Promise<void> {
   for (const { sessionId, workspace } of cold) {
     dreamLog(workspace, dir, `check agent-missing sid=${shortSessionId(sessionId)} -> try resume`)
-    if (await resumeAndDream(ctx, sessionId, workspace, dir, onDreamState, cfg)) return
+    if (await resumeAndDream(ctx, sessionId, workspace, dir, onDreamState, cfg, readGate)) return
   }
 }
 
@@ -1148,6 +1239,7 @@ function sweepWorkspaceSessions(
   dir: string,
   cold: ColdWindow[],
   onDreamState?: DreamStateCallback,
+  idleGate?: GlobalIdleGate,
 ): boolean {
   for (const sessionId of sessionIds) {
     // 用户跳过（v0.16.0 侧边栏菜单 toggle）：本窗口不自动 dream。
@@ -1170,9 +1262,21 @@ function sweepWorkspaceSessions(
     }
     // 窗口级 idle（用户拍板：session 最近 idleMinutes 无动作才 dream）：
     // 用 db 持久化的 last_event_time 判定——不受模块实例/热重载影响。
-    // （空闲判定完全按窗口自身 last_event_time，与全局/其他窗口活动无关，
-    //   避免活跃窗口拖累已空闲窗口导致 dream 永不触发。）
+    // （默认空闲判定完全按窗口自身 last_event_time，与全局/其他窗口活动无关，
+    //   避免活跃窗口拖累已空闲窗口导致 dream 永不触发；#170 的全局空闲门是可选叠加，
+    //   见下方 idleGate。）
     if (Date.now() - w.last_event_time < cfg.idleMinutes * 60_000) continue
+    // #170 全局空闲门：除本窗口和正在 dream 的窗口外还有窗口没空闲够 → 不启动，也不进
+    // resume 链（恢复了也只能干等）。放在候选自身 idle 检查之后、取 agent 之前：上面的
+    // 租约过期补收尾（清理语义）不受门影响。被拦的候选各记一行，落在它自己工作区的
+    // dream-debug.log（「这个窗口为什么还不整理」去那里查）。
+    if (idleGate !== undefined) {
+      const blocker = idleGate(sessionId)
+      if (blocker !== null) {
+        dreamLog(workspace, dir, globalGateBlockedLine(sessionId, blocker))
+        continue
+      }
+    }
     const agentsSvc = typeof ctx.get === 'function'
       ? (ctx.get('agents') as { get?: (id: unknown) => unknown } | undefined)
       : undefined

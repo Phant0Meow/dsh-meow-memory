@@ -43,6 +43,7 @@ import {
   startWindowDream,
   resumeAndDream,
   dreamSweepOnce,
+  readGlobalIdleGate,
   isSubagentAgent,
   advanceDream,
   abortDream,
@@ -3683,6 +3684,159 @@ check('parseModelSpec blank → undefined', parseModelSpec('') === undefined && 
   check('#153 兜底值：缺省=true', live.dream.showIcons === true)
   box.current = { dream: { showIcons: false } }
   check('#153 兜底值：随设置更新', live.dream.showIcons === false)
+}
+
+// ── #170：全局空闲门 dream.requireAllIdle——默认关=现状不变；开着时别的窗口还在活动就不整理 ──
+{
+  const bad = (v) => {
+    try { validateConfigUserLayer(v); return false } catch { return true }
+  }
+  // 配置面：出厂默认关；设置页校验只收布尔；只有显式 true 才开；在热键表里随设置更新。
+  check('#170 出厂默认：dream.requireAllIdle=false（「恢复默认」写回的也是它）', CONFIG_DEFAULTS.dream.requireAllIdle === false && factoryDefaultOf({ key: 'requireAllIdle', sub: 'dream' }) === false)
+  check('#170 设置页校验：布尔通过、非布尔拒写', !bad({ dream: { requireAllIdle: true } }) && bad({ dream: { requireAllIdle: 'yes' } }) && bad({ dream: { requireAllIdle: 1 } }))
+  const box = { current: undefined }
+  const read = liveConfigReader({}, () => box.current, 0)
+  const live = applyLiveConfig(structuredClone(read()), read)
+  check('#170 热键：缺省=关', live.dream.requireAllIdle === false)
+  box.current = { dream: { requireAllIdle: true } }
+  check('#170 热键：设置页打开后读到 true（下个检查周期生效，不用重载）', live.dream.requireAllIdle === true)
+  box.current = { dream: { requireAllIdle: 'true' } } // 手编 YAML 写成字符串
+  check('#170 只有显式 true 才开', live.dream.requireAllIdle === false)
+
+  const parent = mkdtempSync(join(tmpdir(), 'mm-170-'))
+  const wsA = join(parent, 'a-candidate') // 候选窗口所在工作区
+  const wsB = join(parent, 'b-other') // 别的窗口所在工作区（另一个库）
+  const wsGone = join(parent, 'c-gone') // 已从磁盘删除的工作区（只有 window-index 映射还在）
+  const wsOff = join(parent, 'd-disabled') // 停用工作区（连库都不该开）
+  const H = 3600_000
+  const cfgOf = (over) => ({ enabled: true, idleMinutes: 180, checkMinutes: 15, suppressWindows: [], suppressLeadMinutes: 15, timeZone: 'UTC', rulesReviewDays: 2, ...over })
+  const on = { requireAllIdle: true }
+  const dbA = getDb(wsA, '.dsh-meow')
+  const dbB = getDb(wsB, '.dsh-meow')
+  const logA = () => {
+    const p = join(wsA, '.dsh-meow', 'dream-debug.log')
+    return existsSync(p) ? readFileSync(p, 'utf8') : ''
+  }
+  const blockedLine = (sid, by) => `dream global-gate-blocked sid=${sid} by=${by} idle=`
+  /** 够格 dream 的窗口：空闲 idleMs、带一条本窗口建立的记忆。 */
+  const candidate = (id, idleMs = 4 * H) => {
+    dbA.touchWindow(id, wsA, Date.now() - idleMs)
+    dbA.insert({ level: 'fact', content: `记忆 ${id}`, project: 'dsh', source_session: id, created_at: 100 })
+  }
+  const setLastEvent = (db, id, t) => db.db.prepare('UPDATE windows SET last_event_time = ? WHERE session_id = ?').run(t, id)
+  const agents = new Map() // sid → live agent；不在表里 = 冷窗口（走 resume 链）
+  const registry = { archivedSessionIds: [] }
+  const resumes = []
+  let onResolve = () => {} // resume 期间的副作用（模拟「恢复期间别的窗口被碰」）
+  const ctx = {
+    get: (name) => name === 'agents'
+      ? { get: (id) => agents.get(id) }
+      : name === 'workspaceRegistry' ? registry
+        : name === 'sessionController'
+          ? { resolveAgent: async (id) => { resumes.push(id); onResolve(id); return { agent: { session: { header: { id } }, followup() {} } } } }
+          : undefined,
+  }
+  const liveAgent = (id) => ({ session: { header: { id } }, followup() {} })
+  const started = (id) => dbA.getDreamLease(id) !== null
+  dbB.touchWindow('other', wsB, Date.now() - 60_000) // 别的窗口 1 分钟前还在活动
+  dbB.touchWindow('other-null', wsB, Date.now() - 60_000)
+  dbB.touchWindow('other-future', wsB, Date.now() - 60_000)
+
+  // 默认关：现状不变——别的窗口活跃，候选窗口照常整理。
+  candidate('cand0'); agents.set('cand0', liveAgent('cand0'))
+  dreamSweepOnce(ctx, cfgOf({}), '.dsh-meow', new Map([['cand0', wsA], ['other', wsB]]))
+  check('#170 默认关：别的窗口活跃也照常整理（现状不变）', started('cand0') && !logA().includes('global-gate-blocked'))
+
+  // 开着：别的窗口（另一个工作区）1 分钟前还在活动 → 拦，日志落在候选窗口自己工作区。
+  candidate('cand1'); agents.set('cand1', liveAgent('cand1'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand1', wsA], ['other', wsB]]))
+  const line1 = logA().split('\n').find((l) => l.includes('global-gate-blocked')) ?? ''
+  check('#170 开着：别的窗口活跃 → 不整理，日志记 global-gate-blocked（含拦它的是谁）', !started('cand1') && line1.includes(blockedLine('cand1', 'other')) && line1.includes('(#170)') && /idle=\d+s/.test(line1), line1)
+
+  // 开着：同一个工作区里的别的窗口活跃，同样拦。（id 不超过 8 位：日志里的 by= 取 8 位短 id）
+  candidate('cand2'); agents.set('cand2', liveAgent('cand2')); dbA.touchWindow('mate2', wsA, Date.now() - 60_000)
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand2', wsA], ['mate2', wsA]]))
+  check('#170 开着：同工作区的别的窗口活跃 → 也拦', !started('cand2') && logA().includes(blockedLine('cand2', 'mate2')))
+  setLastEvent(dbA, 'mate2', Date.now() - 5 * H)
+
+  // 开着：别的窗口都空闲够（4h > 180 分钟）→ 放行。
+  setLastEvent(dbB, 'other', Date.now() - 4 * H)
+  candidate('cand3'); agents.set('cand3', liveAgent('cand3'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand3', wsA], ['other', wsB]]))
+  check('#170 开着：所有窗口都空闲够 → 放行', started('cand3'))
+
+  // 开着：正在 dream 的窗口（持租约）豁免——它刚被碰过也不算「有人在干活」。
+  setLastEvent(dbB, 'other', Date.now() - 60_000)
+  dbB.claimDream('other', 'owner-170', Date.now(), DREAM_LEASE_MS)
+  candidate('cand4'); agents.set('cand4', liveAgent('cand4'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand4', wsA], ['other', wsB]]))
+  check('#170 开着：持租约的窗口豁免', started('cand4'))
+  dbB.releaseDream('other')
+
+  // 开着：已归档的会话 = 当不存在，不算活动。
+  registry.archivedSessionIds.push('other')
+  candidate('cand5'); agents.set('cand5', liveAgent('cand5'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand5', wsA], ['other', wsB]]))
+  check('#170 开着：已归档会话不算活动', started('cand5'))
+  registry.archivedSessionIds.length = 0
+
+  // 开着：没有记忆库的工作区 / 停用工作区——不拿它当依据，也绝不为判定把库建出来（#160 / #28）。
+  candidate('cand6'); agents.set('cand6', liveAgent('cand6'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand6', wsA], ['gone', wsGone]]))
+  check('#170 开着：没有记忆库的工作区跳过、不建库', started('cand6') && !existsSync(wsGone))
+  candidate('cand7'); agents.set('cand7', liveAgent('cand7'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand7', wsA], ['off', wsOff]]), undefined, (w) => w === wsOff)
+  check('#170 开着：停用工作区跳过、不开库', started('cand7') && !existsSync(wsOff))
+
+  // 开着：判不出来的（时间戳 NULL / 落在未来）一律按空闲算，不拦——坏数据不能把 dream 挡死。
+  dbB.db.prepare('UPDATE windows SET last_event_time = NULL WHERE session_id = ?').run('other-null')
+  setLastEvent(dbB, 'other-future', Date.now() + 10 * 24 * H)
+  candidate('cand8'); agents.set('cand8', liveAgent('cand8'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand8', wsA], ['other-null', wsB], ['other-future', wsB]]))
+  check('#170 开着：NULL / 未来的时间戳按空闲算', started('cand8'))
+
+  // 开着 + 冷窗口（进程内没有 agent）：被拦时连 resume 都不做（恢复了也只能干等）；
+  // 等别的窗口安静下来，下个周期照常恢复并整理。
+  setLastEvent(dbB, 'other', Date.now() - 60_000)
+  candidate('cand9')
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand9', wsA], ['other', wsB]]))
+  await new Promise((r) => setTimeout(r, 30))
+  check('#170 开着：冷窗口被拦时不进 resume 链', !started('cand9') && resumes.length === 0 && logA().includes(blockedLine('cand9', 'other')), `resumes=${resumes.join()}`)
+  setLastEvent(dbB, 'other', Date.now() - 4 * H)
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand9', wsA], ['other', wsB]]))
+  await new Promise((r) => setTimeout(r, 30))
+  check('#170 开着：别的窗口安静后冷窗口照常恢复并整理（resume 链再判一次通过）', started('cand9') && resumes.join() === 'cand9')
+
+  // 开着：扫描时都安静，恢复期间别的窗口被碰 → 启动前现读再判，拦下。
+  candidate('cand10')
+  onResolve = () => { dbB.touchWindow('other', wsB, Date.now()) }
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand10', wsA], ['other', wsB]]))
+  await new Promise((r) => setTimeout(r, 30))
+  check('#170 开着：恢复期间别的窗口被碰 → 启动前再判，拦下', !started('cand10') && resumes.includes('cand10') && logA().includes(blockedLine('cand10', 'other')))
+  onResolve = () => {}
+
+  // 开着：门只挡「启动」。租约过期的补收尾是清理语义，照样做。
+  candidate('dead1')
+  dbA.claimDream('dead1', 'dead-owner', Date.now() - 4 * H, DREAM_LEASE_MS)
+  dbA.db.prepare('UPDATE windows SET dream_progress_at = ? WHERE session_id = ?').run(Date.now() - 2 * H, 'dead1')
+  candidate('cand11'); agents.set('cand11', liveAgent('cand11'))
+  dreamSweepOnce(ctx, cfgOf(on), '.dsh-meow', new Map([['cand11', wsA], ['dead1', wsA], ['other', wsB]]))
+  check('#170 开着：被拦的同时，过期租约照常补收尾', !started('cand11') && dbA.getDreamLease('dead1') === null && logA().includes('dream recovered zero-progress session=dead1'))
+
+  // 开着：手动触发不受限（/dream 与 memory_dream 同语义：明确意愿）。
+  candidate('cand12')
+  const command = dreamCommandDefinition(ctx, '.dsh-meow', undefined, 2, undefined, undefined)
+  const result = command.handler({ agent: { session: { header: { id: 'cand12', cwd: wsA } }, followup() {} } })
+  check('#170 开着：手动 /dream 不受全局空闲门限制', result.kind === 'success' && started('cand12'), JSON.stringify(result))
+
+  // 判定函数本身（固定 now）：返回「谁在活动、它空闲了多久」；候选窗口自己不算。
+  setLastEvent(dbB, 'other', 1_800_000_000_000 - 5 * 60_000)
+  const gate = readGlobalIdleGate({ get: () => undefined }, cfgOf(on), '.dsh-meow', new Map([['other', wsB]]), 1_800_000_000_000)
+  const blocker = gate('someone-else')
+  check('#170 判定：活动窗口是拦截原因（带空闲时长）', blocker?.sessionId === 'other' && blocker?.workspace === wsB && blocker?.idleMs === 5 * 60_000, JSON.stringify(blocker))
+  check('#170 判定：候选窗口自己不算', gate('other') === null)
+  closeAllDbs()
+  rmSync(parent, { recursive: true, force: true })
 }
 
 // 反思永远 steer（v0.24 拍板：独立执行移除，配置了 model 也不 fork）

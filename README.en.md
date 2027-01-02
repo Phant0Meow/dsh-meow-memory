@@ -101,6 +101,7 @@ All fields are optional (profile patch or `cordis.patch.yml`). **You don't have 
     dream:
       enabled: true
       idleMinutes: 180      # window is dream-eligible after ≥180 min (3 h) idle
+      requireAllIdle: false # true = dream only once every window has been idle that long (#170); default: each window on its own
 ```
 
 **Every field, its type and its default are in [docs/configuration-reference.md](docs/configuration-reference.md)**, including `titleMax` / `autoMigrate` / `homeDir` / `disabledWorkspaces` / `backup` / `delegate`.

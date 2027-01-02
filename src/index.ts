@@ -274,6 +274,10 @@ const config = z.object({
       enabled: z.boolean().default(true),
       /** 窗口空闲多少分钟后允许 dream（用户拍板 2026-08-19：3 小时）。 */
       idleMinutes: z.number().min(1).default(180),
+      /** #170：全局空闲门（默认关）——开着时除候选窗口自己和正在 dream 的窗口外，所有
+       *  窗口都得空闲满 idleMinutes 才放行自动 dream。扫描链消费，热生效；必须在 schema
+       *  里声明（没声明的键会被宿主设置视图剥掉，#142/#153 同款坑）。 */
+      requireAllIdle: z.boolean().default(false),
       /** 抑制时段（目标时区，"HH:MM" 起止）：这些时段内不触发 dream。 */
       suppressWindows: z
         .array(z.object({ start: z.string(), end: z.string() }))
@@ -390,6 +394,7 @@ export function validateConfigUserLayer(value: unknown): void {
     if (dd.showIcons !== undefined && typeof dd.showIcons !== 'boolean') throw new Error('dream.showIcons 必须是布尔')
     reqNum('dream.idleMinutes') // 顶层校验器只认顶层键，dream 子键在此手查
     if (dd.idleMinutes !== undefined && (typeof dd.idleMinutes !== 'number' || !Number.isFinite(dd.idleMinutes))) throw new Error('dream.idleMinutes 必须是数字')
+    if (dd.requireAllIdle !== undefined && typeof dd.requireAllIdle !== 'boolean') throw new Error('dream.requireAllIdle 必须是布尔')
     for (const k of ['suppressLeadMinutes', 'checkMinutes', 'rulesReviewDays'] as const) {
       if (dd[k] !== undefined && (typeof dd[k] !== 'number' || !Number.isFinite(dd[k]))) throw new Error(`dream.${k} 必须是数字`)
     }
@@ -530,6 +535,8 @@ function resolveConfig(config: unknown): ResolvedConfig {
     dream: {
       enabled: d.enabled ?? true,
       idleMinutes: d.idleMinutes ?? 180,
+      // #170：只有显式的 true 才开（手编 YAML 写成 "true" 字符串之类一律按关——默认态）。
+      requireAllIdle: d.requireAllIdle === true,
       suppressWindows: d.suppressWindows ?? [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
       suppressLeadMinutes: d.suppressLeadMinutes ?? 15,
       checkMinutes: d.checkMinutes ?? 15,
@@ -868,7 +875,7 @@ const SETTINGS_SOURCE_WAIT_MS = 250
 // 启动调用）保持冻结：热改需要 dispose+重入，设置页按「需重载」语义对待（#26 同口径）。
 
 const LIVE_CONFIG_KEYS = ['hitTopK', 'hitStopwords', 'titleMax', 'reflect', 'maskReflect', 'reinject', 'reflectTurns', 'autoMigrate', 'promptLang', 'disabledWorkspaces'] as const
-const LIVE_DREAM_KEYS = ['enabled', 'idleMinutes', 'suppressWindows', 'suppressLeadMinutes', 'checkMinutes', 'timeZone', 'rulesReviewDays', 'showIcons'] as const
+const LIVE_DREAM_KEYS = ['enabled', 'idleMinutes', 'requireAllIdle', 'suppressWindows', 'suppressLeadMinutes', 'checkMinutes', 'timeZone', 'rulesReviewDays', 'showIcons'] as const
 
 /** 工作区是否在停用名单（归一后精确匹配）。导出供测试直调。 */
 export function workspaceDisabledMatch(list: readonly string[], ws: string): boolean {
@@ -2700,7 +2707,7 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   const dreamSweepBlocked = (ws: string): boolean => workspaceDisabled(ws) || isUntrustedMemoryWorkspace(ws)
   const stopDream = scheduleDream(ctx, resolved.dream, resolved.projectDir, windowIndex, signalDreamState, dreamSweepBlocked)
   ctx.logger.info(
-    `meow-memory: dream scheduled (idle ${resolved.dream.idleMinutes}m, suppress ${resolved.dream.suppressWindows.map((w) => `${w.start}-${w.end}`).join(' ')} lead ${resolved.dream.suppressLeadMinutes}m, every ${resolved.dream.checkMinutes}m, tz ${resolved.dream.timeZone}, rules review ${resolved.dream.rulesReviewDays}d)`,
+    `meow-memory: dream scheduled (idle ${resolved.dream.idleMinutes}m, suppress ${resolved.dream.suppressWindows.map((w) => `${w.start}-${w.end}`).join(' ')} lead ${resolved.dream.suppressLeadMinutes}m, every ${resolved.dream.checkMinutes}m, tz ${resolved.dream.timeZone}, rules review ${resolved.dream.rulesReviewDays}d${resolved.dream.requireAllIdle ? ', require-all-idle (#170)' : ''})`,
   )
 
   // 3.5) 空闲库回收（#139）：读路径改成「读完即关」后，常驻句柄只剩真正在用的工作区；
@@ -3177,4 +3184,4 @@ export { authGate, authGateLazy, connectionAuthOf } from './auth-gate.js'
 // 信任门（#64）：normalizeWorkspacePath 原定义在本文件（#28 口径），移入 trust.ts
 // 后在此 re-export 保持既有导出面不变；其余为信任注册表 API（测试直调）。
 export { normalizeWorkspacePath, isTrustedWorkspace, isUntrustedMemoryWorkspace, trustWorkspace, registerCreatedWorkspace, hasExternalNoticeShown, markExternalNoticeShown, enableWorkspaceTrust, disableWorkspaceTrust, seedTrustedWorkspaces, trustGateEnabled } from './trust.js'
-export { collectDreamRounds, buildDreamMessage, windowNeedsDream, DREAM_MARKER, DREAM_LEASE_MS, noteActivity, hourInTimeZone, minutesInTimeZone, isDreamSuppressed, startWindowDream, resumeAndDream, advanceDream, abortDream, recoverInterruptedDream, handleMemoryTurnFailure, sealDreamForHostRejection, dreamSweepTick, dreamCommandDefinition, isSubagentAgent, dreamSweepOnce, sendMemoryTurn, setMemoryTurnEnqueuedHookForTest, type DreamConfig } from './dream.js'
+export { collectDreamRounds, buildDreamMessage, windowNeedsDream, DREAM_MARKER, DREAM_LEASE_MS, noteActivity, hourInTimeZone, minutesInTimeZone, isDreamSuppressed, startWindowDream, resumeAndDream, advanceDream, abortDream, recoverInterruptedDream, handleMemoryTurnFailure, sealDreamForHostRejection, dreamSweepTick, dreamCommandDefinition, isSubagentAgent, dreamSweepOnce, sendMemoryTurn, setMemoryTurnEnqueuedHookForTest, readGlobalIdleGate, type DreamConfig, type GlobalIdleGate, type IdleGateBlocker } from './dream.js'

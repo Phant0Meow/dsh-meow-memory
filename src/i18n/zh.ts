@@ -130,6 +130,8 @@ export const zh: Record<UiKey, string> = {
   'settings.field.dreamEnabled.label': '空闲整理开关',
   'settings.field.dream.idleMinutes.label': '空闲分钟数',
   'settings.field.dream.idleMinutes.hint': '窗口空闲满该分钟数即允许 dream',
+  'settings.field.dream.requireAllIdle.label': '全局空闲才整理',
+  'settings.field.dream.requireAllIdle.hint': '开=除本窗口和正在整理中的窗口外，所有窗口都空闲满「空闲分钟数」才允许自动整理（你在别的窗口干活时，旧窗口不整理）；关=各窗口独立判定。只管自动触发，手动 /dream 不受限；一直有窗口在活动时，旧窗口可能超过 24 小时不再整理',
   'settings.field.dream.suppressWindows.label': '峰时抑制时段',
   'settings.field.dream.suppressWindows.hint': '"HH:MM-HH:MM" 逗号分隔；这些时段内不触发 dream',
   'settings.field.dream.suppressLeadMinutes.label': '峰时前追加抑制（分钟）',

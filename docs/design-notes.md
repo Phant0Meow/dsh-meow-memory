@@ -74,6 +74,8 @@ Once a session is compacted (manual `/compact` or automatic token-pressure compa
 
 The original design used a nightly window. It became **per-window**: a window becomes eligible after ≥ `idleMinutes` (default 3 hours) idle, and **every window whose last chat is newer than its last dream is consolidated by its own main agent**.
 
+By default each window is judged on its own and windows never hold each other back (an active window cannot delay an idle one). Users who want "consolidate only once the whole application is quiet" can turn on `dream.requireAllIdle` (#170): an automatic dream is released only when every window except the candidate itself and the windows currently dreaming has been idle for `idleMinutes`. The gate only blocks *starting* — a dream in progress is never interrupted, expired leases are still recovered, manual triggers are unaffected — and undecidable states (a db that cannot be opened, odd timestamps) never block, so bad data can never starve dreams.
+
 The benefit: consolidation uses **that window's own full conversation context**, with the scope being the memories created and extracted in this window.
 
 Three rounds:

@@ -125,6 +125,8 @@ export const UI_KEYS = [
   'settings.field.dreamEnabled.label',
   'settings.field.dream.idleMinutes.label',
   'settings.field.dream.idleMinutes.hint',
+  'settings.field.dream.requireAllIdle.label',
+  'settings.field.dream.requireAllIdle.hint',
   'settings.field.dream.suppressWindows.label',
   'settings.field.dream.suppressWindows.hint',
   'settings.field.dream.suppressLeadMinutes.label',
