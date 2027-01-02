@@ -13,3 +13,5 @@ mytrashbin/
 /.pr-body.md
 /.pr-body-*.md
 /storage/
+# 本地工作笔记（2027-01-03 核对版，进公开仓库不合适；旧快照已移到 mytrashbin）
+/dsh-settings-page-compat-notes.md
