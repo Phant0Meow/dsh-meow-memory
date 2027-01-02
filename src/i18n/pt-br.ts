@@ -119,6 +119,7 @@ export const ptBr: Record<UiKey, string> = {
   'settings.delegateModel.followMain': 'Seguir a sessão principal (padrão)',
   'settings.delegateModel.loading': 'Carregando modelos…',
   'settings.delegateModel.unavailable': 'Valor atual (fora da lista de modelos): {value}',
+  'settings.delegateModel.accountProvider': 'Conta DeepSeek',
   'settings.field.delegateEffort.label': 'Esforço de raciocínio do modelo substituto',
   'settings.field.delegateEffort.hint':
     "Vazio = descarta o esforço de raciocínio da sessão principal (padrão, recomendado: a requisição falha com UNSUPPORTED_REASONING_EFFORT se o modelo alvo não declara esforços). Escolha 'inherit' para manter o esforço principal, ou um dos níveis de raciocínio declarados pelo modelo selecionado; hosts antigos ainda aceitam um valor digitado",

@@ -113,6 +113,7 @@ export const UI_KEYS = [
   'settings.delegateModel.followMain',
   'settings.delegateModel.loading',
   'settings.delegateModel.unavailable',
+  'settings.delegateModel.accountProvider',
   'settings.field.delegateEffort.label',
   'settings.field.delegateEffort.hint',
   'settings.field.delegateEffort.placeholder',

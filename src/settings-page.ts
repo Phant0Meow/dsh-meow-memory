@@ -60,6 +60,12 @@ const CSS = `
 .meowmm_set_input{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;box-sizing:border-box;color:inherit;font-size:13px;max-width:100%;min-width:0;padding:4px 8px;width:190px}
 .meowmm_set_select{background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;box-sizing:border-box;color:inherit;font-size:13px;max-width:100%;min-width:190px;padding:4px 8px;width:260px}
 .meowmm_set_select:disabled{opacity:.6}
+/* 原生 <select> 的弹出层：底色跟 color-scheme 走、文字跟继承色走，Chromium 不会自动保证对比度
+   （2027-01-02 有界面 Chrome 实测：深色主题下不声明 dark = 白底浅字，整列模型只有高亮行看得见）。
+   根元素的 color-scheme 只在页面启动时按当时的主题偏好写一次，应用内切主题不会更新，不能靠继承；
+   这里按宿主的深色标记 body[data-ds-dark-theme]（0.1.3 ～ 0.4.x 各版 dsh-client-ui-theme 都有）显式声明两种主题。 */
+.meowmm_set_select{color-scheme:light}
+body[data-ds-dark-theme] .meowmm_set_select{color-scheme:dark}
 .meowmm_set_input_err{border-color:#f43f5e}
 .meowmm_set_input_time{font-family:ui-monospace,monospace;width:230px}
 .meowmm_set_check{cursor:pointer;flex:none}

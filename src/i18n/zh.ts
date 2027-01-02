@@ -117,6 +117,7 @@ export const zh: Record<UiKey, string> = {
   'settings.delegateModel.followMain': '跟随主会话（默认）',
   'settings.delegateModel.loading': '正在加载模型列表…',
   'settings.delegateModel.unavailable': '当前配置（不在模型列表）：{value}',
+  'settings.delegateModel.accountProvider': 'DeepSeek 账号',
   'settings.field.delegateEffort.label': '换用模型的思考档位',
   'settings.field.delegateEffort.hint':
     "留空=剥离主会话的思考档位（默认，推荐：目标模型不声明思考档位时带着会直接被拒）。从列表选择 'inherit' 沿用主会话档位，或所选模型声明的思考档位；旧版宿主可手填",

@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布
+
+### 修复：设置页「反思/梦境换模型」下拉展开后整列模型几乎看不见，分组名 / 顺序与官方模型选择器不一致
+
+- 现象：深色主题下点开下拉，只有高亮的「跟随主会话（默认）」一行能看清，下面的分组标题和模型行是一串白底上的浅色字，几乎不可见（2027-01-02 真机截图）。
+- 根因：下拉是原生 `<select>`，文字色 `inherit` 了深色主题的浅色文字；Chromium 的原生弹出层**底色跟 `color-scheme` 走、文字跟继承色走，不会自动保证对比度**（有界面 Chrome 实测四种组合：浅色弹层 + 浅色字 / 深色弹层 + 深色字都看不见）。宿主根元素的 `color-scheme` 只在页面启动时按当时的主题偏好写一次，应用内切主题不会更新，所以深色界面上弹出的是白底。宿主官方选择器是自定义菜单，不走原生弹层，没有这个问题。
+- 修复（`settings-page.ts` CSS）：`.meowmm_set_select` 显式声明 `color-scheme:light`，`body[data-ds-dark-theme]` 下声明 `color-scheme:dark`——弹层底色随宿主当前主题走，文字沿用主题文字色。`body[data-ds-dark-theme]` 是宿主主题插件切换深色的唯一标记（核对了 npm 上 `dsh-client-ui-theme` 0.1.3-alpha.2 ～ 0.4.0-rc.2 各版本都有），比继承根元素可靠。思考档位下拉同一个类，一并修好。
+- 数据：下拉的模型目录本来就订阅的宿主官方选择器同一份 `modelDirectories.catalogState`（并不缺模型），这次按官方 README 的约定再过一遍 `pickerGroups()`（0.4.x 起提供）：与 composer / `/model` 同一 provider 顺序（DeepSeek 账号第一、API Key 第二，其余保持目录顺序）和本地化分组名（`deepseek-account` →「DeepSeek 账号」）。旧宿主（0.3.0 及之前，核对过没有该方法）本地镜像同一规则，账号分组名用插件自己的 zh / en / pt-br 文案；宿主方法抛错也退回本地镜像。分组名随界面语言变化重取；同一份目录引用稳定，不多触发渲染。
+- 测试：`tests/settings-page.mjs` 新增 15 项（弹层配色规则、新宿主走 `pickerGroups`、旧宿主本地镜像、语言切换重取分组名、引用稳定、dispose、宿主方法抛错回退）。
+
 ## v0.45.0 (2027-01-01)
 
 ### 修复：配置 `delegate.model` 后反思 / dream 轮结束未切回主模型，后续正常对话一直沿用 delegate 模型

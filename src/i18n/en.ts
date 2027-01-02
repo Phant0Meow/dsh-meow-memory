@@ -128,6 +128,7 @@ export const en: Record<UiKey, string> = {
   'settings.delegateModel.followMain': 'Follow the main session (default)',
   'settings.delegateModel.loading': 'Loading models…',
   'settings.delegateModel.unavailable': 'Current value (not in the model list): {value}',
+  'settings.delegateModel.accountProvider': 'DeepSeek Account',
   'settings.field.delegateEffort.label': 'Reasoning effort for the delegate model',
   'settings.field.delegateEffort.hint':
     "Empty = strip the main session's reasoning effort (default, recommended: requests fail outright with UNSUPPORTED_REASONING_EFFORT if the target model does not declare efforts). Pick 'inherit' to keep the main effort, or one of the reasoning levels declared by the selected model; older hosts still accept a typed value",

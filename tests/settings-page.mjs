@@ -694,6 +694,14 @@ console.log('=== 8. 设置页响应式布局（窄屏） ===')
   check('窄屏下全局目录输入框铺满', /\.meowmm_set_homedir_input\{[^}]*max-width:100%/.test(narrow))
   check('徽标与恢复默认不折行', /\.meowmm_set_badge\{[^}]*white-space:nowrap/.test(css) && /\.meowmm_set_reset\{[^}]*white-space:nowrap/.test(css))
   check('标签行允许徽标 / 恢复默认换行', /\.meowmm_set_labelrow\{[^}]*flex-wrap:wrap/.test(css))
+  // 原生 <select> 弹层配色：底色跟 color-scheme 走、文字跟继承色走，Chromium 不保证对比度——
+  // 深色主题下不显式声明 dark 就是白底浅字，整列模型只有高亮行看得见（2027-01-02 真机截图）。
+  // 根元素的 color-scheme 只在页面启动时写一次、应用内切主题不更新，所以默认值不能靠继承。
+  // （取第一条 .meowmm_set_select{…} 即主规则；后面的 color-scheme 规则与容器查询里的同名规则单独断言。）
+  const selectRule = /\.meowmm_set_select\{([^}]*)\}/.exec(css)?.[1] ?? ''
+  check('下拉文字继承页面文字色', selectRule.includes('color:inherit'))
+  check('下拉弹层默认浅色（不依赖根元素启动时写入的 color-scheme）', /\.meowmm_set_select\{color-scheme:light\}/.test(css))
+  check('深色主题下按宿主标记切到深色弹层', /body\[data-ds-dark-theme\] \.meowmm_set_select\{color-scheme:dark\}/.test(css))
 }
 
 console.log('=== 9. 整理任务模型 / 思考档位：模型目录下拉 ===')
@@ -928,6 +936,112 @@ globalThis.document = {
       && collect153(rowOf(oldTree, '反思/梦境换模型'), (n) => n.type === 'input' && n.props?.type === 'text').length === 1
       && collect153(rowOf(oldTree, '换用模型的思考档位'), (n) => n.type === 'input' && n.props?.type === 'text').length === 1)
   disposeOld()
+
+  // 8.10 展示分组与官方选择器一致：0.4.x 宿主有 modelDirectories.pickerGroups → 用它（同一排序 + 本地化
+  //      分组名，如 deepseek-account →「DeepSeek 账号」）；旧宿主没有 → 本地镜像同一排序，账号分组用插件文案；
+  //      同一目录引用稳定（不多触发渲染）；界面语言变化重取分组名；宿主方法抛错退回本地镜像。
+  settings.setUiLocaleForTest('zh')
+  const pickerValue = {
+    default: { provider: 'deepseek-official', model: 'deepseek-chat' },
+    groups: [
+      { id: 'openrouter2', name: 'openrouter2', models: [{ id: 'minimax-m3', name: 'Minimax M3' }] },
+      { id: 'deepseek-official', name: 'DeepSeek API', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] },
+      { id: 'zai-coding-cn', name: 'zai-coding-cn', models: [{ id: 'glm-5.3-flash', name: 'GLM-5.3-Flash' }] },
+      { id: 'deepseek-account', name: 'deepseek-account', models: [{ id: 'deepseek-v4.1-flash' }, { id: 'deepseek-v4-pro' }] },
+    ],
+  }
+  const accountNames = { zh: 'DeepSeek 账号', en: 'DeepSeek Account', 'pt-br': 'DeepSeek Conta' }
+  const providerOrder = (groups) => groups.map((group) => group.id).join(',')
+  const makeHost = (extra = {}) => {
+    const listeners = new Set()
+    let state = { status: 'idle', value: null, error: null }
+    return {
+      listeners,
+      service: {
+        catalogState: { getSnapshot: () => state, subscribe: (cb) => { listeners.add(cb); return () => listeners.delete(cb) } },
+        readCatalog: async () => {
+          state = { status: 'ready', value: pickerValue, error: null }
+          for (const cb of [...listeners]) cb()
+          return state
+        },
+        ...extra,
+      },
+      // 模拟目录刷新：同一份 value 再发一次通知
+      reemit: () => { for (const cb of [...listeners]) cb() },
+    }
+  }
+  let hostPickerCalls = 0
+  const newHost = makeHost({
+    pickerGroups: (groups) => {
+      hostPickerCalls++
+      const priority = (id) => (id === 'deepseek-account' ? 0 : id === 'deepseek-official' ? 1 : 2)
+      return groups.toSorted((a, b) => priority(a.id) - priority(b.id))
+        .map((group) => (group.id === 'deepseek-account' ? { ...group, name: accountNames[settings.getUiLocale()] } : group))
+    },
+  })
+  const newSource = settings.createModelCatalogSource({ get: (name) => (name === 'modelDirectories' ? newHost.service : undefined) })
+  const newSnapshot = newSource.getSnapshot()
+  check('新宿主：经 pickerGroups 发布 ready，账号分组排第一并显示本地化名',
+    newSnapshot.status === 'ready' && providerOrder(newSnapshot.value.groups) === 'deepseek-account,deepseek-official,openrouter2,zai-coding-cn'
+      && newSnapshot.value.groups[0].name === 'DeepSeek 账号',
+    JSON.stringify({ status: newSnapshot.status, order: newSnapshot.value === null ? null : providerOrder(newSnapshot.value.groups), first: newSnapshot.value?.groups?.[0]?.name }))
+  check('新宿主：非账号分组与模型原样透传', newSnapshot.value.groups[1].name === 'DeepSeek API' && newSnapshot.value.groups[2] === pickerValue.groups[0])
+  check('新宿主：挂接 + 语言订阅各 refresh 一次，同一目录只调宿主一次', hostPickerCalls === 1, String(hostPickerCalls))
+  newHost.reemit()
+  check('新宿主：目录未变时 value 引用稳定', newSource.getSnapshot().value === newSnapshot.value && hostPickerCalls === 1, String(hostPickerCalls))
+  const rendered = settings.MemorySettingsSection({
+    scope: {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ status: 'ready', value: { enabled: true, delegate: { model: '', effort: '' } }, user: {}, base: {}, writable: true, mode: 'user' }),
+      set: async () => true,
+      unset: async () => true,
+    },
+    modelCatalog: newSnapshot,
+  })
+  const renderedSelect = selectOf(rendered, '反思/梦境换模型')
+  const renderedGroups = collect153(renderedSelect, (n) => n.type === 'optgroup')
+  check('新宿主：下拉分组顺序与分组名与官方选择器一致',
+    renderedGroups.map((group) => group.props.label).join('|') === 'DeepSeek 账号|DeepSeek API|openrouter2|zai-coding-cn',
+    renderedGroups.map((group) => group.props.label).join('|'))
+  check('新宿主：选项 value 仍为 provider/model（排序不影响路由值）',
+    valuesOf(renderedSelect).join(',') === ',deepseek-account/deepseek-v4.1-flash,deepseek-account/deepseek-v4-pro,deepseek-official/deepseek-chat,openrouter2/minimax-m3,zai-coding-cn/glm-5.3-flash',
+    valuesOf(renderedSelect).join(','))
+  settings.setUiLocaleForTest('en')
+  check('新宿主：界面语言切到 en → 重取分组名，顺序不变',
+    newSource.getSnapshot().value.groups[0].name === 'DeepSeek Account' && hostPickerCalls === 2
+      && providerOrder(newSource.getSnapshot().value.groups) === 'deepseek-account,deepseek-official,openrouter2,zai-coding-cn',
+    JSON.stringify({ name: newSource.getSnapshot().value.groups[0].name, calls: hostPickerCalls }))
+  settings.setUiLocaleForTest('zh')
+  check('新宿主：切回 zh → 分组名跟着回来', newSource.getSnapshot().value.groups[0].name === 'DeepSeek 账号' && hostPickerCalls === 3)
+  newSource.dispose()
+  settings.setUiLocaleForTest('en')
+  check('新宿主：dispose 后不再随语言变化调宿主', hostPickerCalls === 3, String(hostPickerCalls))
+  settings.setUiLocaleForTest('zh')
+  check('新宿主：dispose 取消 catalogState 订阅', newHost.listeners.size === 0)
+
+  const oldHost = makeHost()
+  const oldSource = settings.createModelCatalogSource({ get: (name) => (name === 'modelDirectories' ? oldHost.service : undefined) })
+  const oldSnapshot = oldSource.getSnapshot()
+  check('旧宿主（无 pickerGroups）：本地镜像官方排序，账号分组用插件文案',
+    oldSnapshot.status === 'ready' && providerOrder(oldSnapshot.value.groups) === 'deepseek-account,deepseek-official,openrouter2,zai-coding-cn'
+      && oldSnapshot.value.groups[0].name === 'DeepSeek 账号' && oldSnapshot.value.groups[0].models === pickerValue.groups[3].models,
+    JSON.stringify({ status: oldSnapshot.status, order: oldSnapshot.value === null ? null : providerOrder(oldSnapshot.value.groups), first: oldSnapshot.value?.groups?.[0]?.name }))
+  check('旧宿主：其余分组对象原样透传（只排序，不改名）',
+    oldSnapshot.value.groups[1] === pickerValue.groups[1] && oldSnapshot.value.groups[2] === pickerValue.groups[0] && oldSnapshot.value.groups[3] === pickerValue.groups[2])
+  check('旧宿主：default 路由等其余字段保留', JSON.stringify(oldSnapshot.value.default) === JSON.stringify(pickerValue.default))
+  settings.setUiLocaleForTest('pt-br')
+  check('旧宿主：语言切到 pt-br → 账号分组名跟着变', oldSource.getSnapshot().value.groups[0].name === 'Conta DeepSeek',
+    oldSource.getSnapshot().value.groups[0].name)
+  settings.setUiLocaleForTest('zh')
+  check('旧宿主：切回 zh', oldSource.getSnapshot().value.groups[0].name === 'DeepSeek 账号')
+  oldSource.dispose()
+
+  const throwingHost = makeHost({ pickerGroups: () => { throw new Error('unexpected shape') } })
+  const throwingSource = settings.createModelCatalogSource({ get: (name) => (name === 'modelDirectories' ? throwingHost.service : undefined) })
+  const thrownSnapshot = throwingSource.getSnapshot()
+  check('宿主 pickerGroups 抛错 → 退回本地镜像，不抛出到设置页',
+    thrownSnapshot.status === 'ready' && thrownSnapshot.error === null && providerOrder(thrownSnapshot.value.groups) === 'deepseek-account,deepseek-official,openrouter2,zai-coding-cn')
+  throwingSource.dispose()
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)
