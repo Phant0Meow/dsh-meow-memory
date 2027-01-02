@@ -16,9 +16,12 @@
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./icon": "./icon.png"
   },
+  "icon": "./icon.png",
   "files": [
+    "icon.png",
     "lib/index.js",
     "lib/index.js.map",
     "lib/client.js",
