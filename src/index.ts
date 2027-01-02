@@ -607,6 +607,22 @@ export function sessionEventsOf(session: { events?: readonly unknown[]; ownEvent
   return Array.isArray(evs) ? evs : []
 }
 
+/**
+ * #171 自愈回扫用：会话**全量**事件（含 fork 继承前缀）。0.3 宿主提供 snapshotEvents()
+ * （缓存快照、到下一次 append 前复用）；旧宿主没有就退回 sessionEventsOf（ownEvents / events）。
+ * 探测函数形态优先，两者都缺返回空数组（fail-closed，绝不抛）。
+ */
+function sessionAllEvents(session: unknown): readonly unknown[] {
+  const s = session as { snapshotEvents?: unknown } | undefined | null
+  if (typeof s?.snapshotEvents === 'function') {
+    try {
+      const evs = (s.snapshotEvents as () => unknown)()
+      if (Array.isArray(evs)) return evs
+    } catch { /* 回落 */}
+  }
+  return sessionEventsOf(session as Parameters<typeof sessionEventsOf>[0])
+}
+
 /** 本 turn 是否为 dream 轮（事件流里存在 meow-memory 的 dream 指令消息）。
  *  #146：只认任务消息形态（无 form + 以标记开头），快照正文引用标记不算。 */
 function wasDreamTurn(events: readonly unknown[]): boolean {
@@ -2071,12 +2087,20 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   // 再跑一遍。宿主在 agent/created 的监听器全部结束前不放行排队中的输入，清理必然赶在
   // 任务被认领之前（见 inherited-tasks.ts）。监听器绝不抛：这个事件一抛，宿主会判定
   // 整个 agent 创建失败。
+  // #171：同一时机顺手把「卡在 delegate 路由」的会话切回主模型（设置面板一打开就显示正确，
+  // 不用等用户先发一条消息）。实现在下方 delegate 段（要用到 spec 与配对表），未配
+  // delegate.model 时保持 undefined。
+  let healDelegateOnCreated: ((agent: EffortAgentLike) => void) | undefined
   ctx.on('agent/created', async (payload: { agent?: unknown; signal?: AbortSignal }) => {
     try {
       const removed = await purgeInheritedMemoryTasks(payload?.agent, payload?.signal)
       if (removed > 0) {
         const sid154 = sessionIdOfAgent((payload?.agent ?? {}) as { session?: { header?: SessionHeaderLike } })
         ctx.logger.info(`meow-memory: removed ${removed} inherited memory task(s) from forked session ${shortSessionId(sid154)} (#154)`)
+      }
+      if (healDelegateOnCreated !== undefined && payload?.agent !== undefined) {
+        const created = payload.agent as EffortAgentLike
+        if (created.session?.header?.origin !== 'subagent') healDelegateOnCreated(created)
       }
     } catch (e) {
       try {
@@ -2262,7 +2286,10 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
   //     同轮出现普通消息立即按普通轮处理并当场还原；
   //   - 还原放 turn-stopping / turn/end / idle / 普通消息 claim，守卫统一为 current() 仍等于
   //     delegate 路由才 select 回 main（用户中途手动改选绝不覆盖）。
-  // 内存态仅进程内（重启丢失 = 已知限制，#114）。无 model.select 的旧宿主走下方 agent/request。
+  // 配对只在内存里，而 select 写下的 model/selection 是持久化的：配对一丢（0.44 遗留 / 整理轮
+  // 中途热重载或重启，#114）会话就永久停在 delegate。#171 起下一条普通消息被 claim 时（以及
+  // 会话被 agent/created 打开时）按日志回扫自愈，见 stuckDelegateRoute。
+  // 无 model.select 的旧宿主走下方 agent/request。
   // #71：sid → 主模型路由 + 我们写下的 delegate 路由（配对保存，避免把 delegate 当主模型）。
   const delegateRestore = new Map<string, { main: ModelRoute; route: ModelRoute; agent?: EffortAgentLike }>()
   const MAX_DELEGATE_TRACKED = 512
@@ -2362,14 +2389,15 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
     pendingEffort.delete(sid)
   }
   /** 还原 delegate 路由（turn-stopping / turn/end / idle / 普通消息 claim 调用）。
-   *  先清账再还原；current() 不在 delegate 路由（用户已手动改选）时不写 select。 */
+   *  current() 不在 delegate 路由（用户已手动改选）时不写 select、照常清账；
+   *  select 抛错（会话暂不可写等）则**配对保留**，留给下一个还原点重试——先清账再 select
+   *  的话一次失败就把配对丢了，会话永久停在 delegate（#171）。 */
   const finishDelegateRoute = (sid: string): void => {
     const saved = delegateRestore.get(sid)
     if (saved === undefined) return
     // legacy waterfall 宿主（无 model.select）：覆盖未持久化到会话选择，但 request/header 的
     // lastUsed 会变成 delegate 路由，留给下一轮非整理轮的 agent/request 对照 config 还原并清账。
     if (saved.agent !== undefined && (saved.agent.model?.select === undefined || saved.agent.model.current === undefined)) return
-    delegateRestore.delete(sid)
     const agent = saved.agent
     if (agent?.model?.current === undefined || agent.model.select === undefined) return
     try {
@@ -2382,8 +2410,163 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
         })
         ctx.logger.info(`meow-memory: restore main model ${saved.main.provider}/${saved.main.model} after memory task turn`)
       }
-    } catch { /* 还原失败不阻塞 */ }
+    } catch { return /* select 失败：配对保留，turn/end / idle / 下一条普通消息再试 */}
+    delegateRestore.delete(sid)
   }
+  /** #171：会话是否「卡在 delegate 路由」且配对已丢——0.44 及更早版本遗留的卡死会话（升级后
+   *  没有配对可还原），或整理轮进行中插件热重载 / 宿主重启（内存配对全丢，而 select 写下的
+   *  model/selection 是持久化的）。只看会话日志：
+   *  1. 日志里最后一条 model/selection 必须就是 delegate 路由——之后用户改选过任何别的模型都以
+   *     用户为准，直接不算；
+   *  2. 从它往前一条一条 selection 收拢同为 delegate 路由的（升级后再跑整理轮，0.45 的「只换
+   *     档位」分支会在轮末再写一条同路由的 selection，不能只看最后一条），遇到「用户亲手写的」
+   *     就停在它之前。用户亲手写的 = 写在空闲窗口里（紧挨着 turn/end）、刚结束的不是整理轮
+   *     （插件自己的收尾还原永远紧挨着整理轮的 turn/end）、且与之前的 request/header 同路由
+   *     （不是真正换模型——0.44 的空闲 dream 是定时器在会话空闲时发起的，也写在空闲窗口，但
+   *     它是真正的换模型）；
+   *  3. 收拢出的串首（最初那次切换）要过两条，缺一不认：
+   *     ① 落在某个 turn 内部（前面最近的边界是 turn/start），或者是一次真正的路由切换。插件只在
+   *        整理任务被 claim 的那一刻切模型（0.45 在 turn/start 之后、消息落盘之前；0.44 反思在
+   *        上一轮收尾里、turn/end 之前；0.44 空闲 dream 落在两条 turn 之间）。同模型只换档位的
+   *        模式例外不成立：用户随手改档位写的 selection 路由天然等于 delegate 路由；
+   *     ② 它之后第一条真正的用户消息是本插件的整理任务消息（无 form、以标记开头）——用户亲手
+   *        把主模型改成 delegate 同款、之后照常聊天的，后面跟的是普通消息。
+   *  还原目标：串首之前紧挨着的那条 selection 若是用户亲手写的，就是它（用户最近一次明确的选择，
+   *  可能比任何 request/header 都新）；否则取串首之前最近一次 request/header（显式 effort 一并
+   *  还原；adapter 默认的 effort 按宿主规则省略）。返回 null = 不像卡死 / 目标不可知，不动。 */
+  const stuckDelegateRoute = (agent: EffortAgentLike): { stuck: ModelRoute; main: ModelRoute } | null => {
+    // 配置在下方 delegate 段解析；这里只取路由（modelSpec 为空 = 没配 delegate.model，调用方不会进来）
+    const spec = resolved.delegate.modelSpec
+    if (spec === undefined || spec.model === undefined) return null
+    try {
+      const events = sessionAllEvents(agent.session)
+      type SelEvent = { type?: string; data?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown } }
+      type MsgEvent = { type?: string; data?: { source?: { kind?: unknown; form?: unknown; mask?: unknown } | undefined; content?: Array<{ type?: string; text?: unknown }> | undefined } }
+      const typeAt = (i: number): string | undefined => (events[i] as { type?: string } | undefined)?.type
+      const selectionAt = (i: number): ModelRoute | null => {
+        const sel = (events[i] as SelEvent | undefined)?.data
+        return typeAt(i) === 'model/selection' && typeof sel?.provider === 'string' && typeof sel.model === 'string'
+          ? mainRouteOf(sel as ModelRoute)
+          : null
+      }
+      const isDelegateRoute = (r: ModelRoute): boolean => r.model === spec.model && (spec.provider === undefined || r.provider === spec.provider)
+      /** i 之前（不含）最近一条 model/selection 的下标。 */
+      const prevSelection = (i: number): number => {
+        for (let j = i; j >= 0; j--) if (typeAt(j) === 'model/selection') return j
+        return -1
+      }
+      /** i 之前（不含）最近一次 request/header 的路由。 */
+      const headerBefore = (i: number): ModelRoute | null => {
+        for (let j = i; j >= 0; j--) {
+          if (typeAt(j) !== 'request/header') continue
+          const cfg = (events[j] as { data?: { header?: { config?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown }; adapterDefaults?: { reasoningEffort?: unknown } } } })?.data?.header
+          if (typeof cfg?.config.provider !== 'string' || typeof cfg.config.model !== 'string') return null
+          const effort = cfg.adapterDefaults?.reasoningEffort === true ? undefined : cfg.config.reasoningEffort
+          return mainRouteOf({ provider: cfg.config.provider, model: cfg.config.model, ...(effort === undefined ? {} : { reasoningEffort: String(effort) }) })
+        }
+        return null
+      }
+      /** (from, to) 内第一条「真正的」用户消息的下标（跳过快照 / 通知 / 换模型提示 / 遮蔽说明）；没有返回 -1。 */
+      const firstRealMessage = (from: number, to: number): number => {
+        for (let i = from; i < to; i++) {
+          if (typeAt(i) !== 'user/message') continue
+          const src = (events[i] as MsgEvent | undefined)?.data?.source
+          if (src !== undefined && src !== null && typeof src === 'object' && (src.form !== undefined || src.mask !== undefined)) continue
+          return i
+        }
+        return -1
+      }
+      const isTaskMessage = (i: number): boolean => {
+        const e = events[i] as MsgEvent | undefined
+        const text = (e?.data?.content ?? [])
+          .filter((b) => b.type === 'text' && typeof b.text === 'string')
+          .map((b) => b.text as string)
+          .join(' ')
+        return isMeowTaskMessage(e?.data?.source, text, [REFLECT_MARKER, DREAM_MARKER])
+      }
+      /** i 是否在空闲窗口里（前面最近的边界是 turn/end，或者前面还没有任何 turn）。 */
+      const inIdleWindow = (i: number): boolean => {
+        for (let j = i - 1; j >= 0; j--) {
+          const t = typeAt(j)
+          if (t === 'turn/end') return true
+          if (t === 'turn/start') return false
+        }
+        return true
+      }
+      /** 紧挨在 i 之前结束的那一轮是否整理轮（i 不在空闲窗口时无意义，返回 false）。 */
+      const taskTurnBefore = (i: number): boolean => {
+        let turnEnd = -1
+        for (let j = i - 1; j >= 0; j--) {
+          const t = typeAt(j)
+          if (t === 'turn/end') { turnEnd = j; break }
+          if (t === 'turn/start') return false
+        }
+        if (turnEnd < 0) return false
+        let turnStart = -1
+        for (let j = turnEnd - 1; j >= 0; j--) {
+          if (typeAt(j) === 'turn/start') { turnStart = j; break }
+        }
+        const msg = firstRealMessage(turnStart + 1, turnEnd)
+        return msg >= 0 && isTaskMessage(msg)
+      }
+      /** 第 i 条 selection 是否「用户亲手写的」：空闲时、普通轮之后、同路由（只是改档位）。 */
+      const userWritten = (i: number): boolean => {
+        const sel = selectionAt(i)
+        if (sel === null || !inIdleWindow(i) || taskTurnBefore(i)) return false
+        const before = headerBefore(i)
+        return before === null || (before.provider === sel.provider && before.model === sel.model)
+      }
+      // 1. 最后一条 selection 必须是 delegate 路由
+      const last = prevSelection(events.length - 1)
+      const sel = last < 0 ? null : selectionAt(last)
+      if (sel === null || !isDelegateRoute(sel)) return null
+      // 2. 往前收拢到用户亲手写的那条之前
+      let first = last
+      for (let p = prevSelection(first - 1); p >= 0; p = prevSelection(first - 1)) {
+        const r = selectionAt(p)
+        if (r === null || !isDelegateRoute(r) || userWritten(p)) break
+        first = p
+      }
+      const start = selectionAt(first) as ModelRoute
+      // 还原目标
+      const boundary = prevSelection(first - 1)
+      const main = boundary >= 0 && userWritten(boundary) ? selectionAt(boundary) : headerBefore(first)
+      if (main === null) return null
+      // 3.① turn 内部，或真正的路由切换
+      const insideTurn = !inIdleWindow(first)
+      const realSwitch = main.provider !== start.provider || main.model !== start.model
+      if (!insideTurn && !realSwitch) return null
+      // 3.② 之后第一条真正的用户消息必须是整理任务消息
+      const nextMsg = firstRealMessage(first + 1, events.length)
+      if (nextMsg < 0 || !isTaskMessage(nextMsg)) return null
+      return { stuck: start, main }
+    } catch { return null }
+  }
+  /** #171：把卡在 delegate 路由、配对又丢了的会话切回主模型。配对还在时返回 false（走正常
+   *  还原）；日志不像「插件自己切的」、current() 已不在 delegate 路由上、或要还原的就是现状
+   *  （同模型只换档位的健康流程，收尾后本来就等于目标）一律不动。先看 current() 再回扫日志：
+   *  换模型的健康流程里会话本来就停在主模型上，普通消息在这里就直接返回，不碰日志。注意不能
+   *  按「当前档位 ≠ delegate.effort」提前退出——那会把 0.44 写下不带档位的 selection、之后用户
+   *  又改过 delegate.effort 的卡死会话漏掉。 */
+  const healStuckDelegate = (sid: string, agent: EffortAgentLike, where: string): boolean => {
+    if (sid === 'unknown' || delegateRestore.has(sid)) return false
+    if (typeof agent.model?.select !== 'function' || typeof agent.model?.current !== 'function') return false
+    try {
+      const cur = agent.model.current()
+      const spec = resolved.delegate.modelSpec
+      if (cur === undefined || spec === undefined || spec.model === undefined) return false
+      // 不在配置的整理模型路由上 → 没什么可还原
+      if (cur.model !== spec.model || (spec.provider !== undefined && cur.provider !== spec.provider)) return false
+      const hit = stuckDelegateRoute(agent)
+      if (hit === null) return false
+      if (cur.provider !== hit.stuck.provider || cur.model !== hit.stuck.model) return false
+      if (cur.provider === hit.main.provider && cur.model === hit.main.model && cur.reasoningEffort === hit.main.reasoningEffort) return false
+      agent.model.select(hit.main)
+      ctx.logger.info(`meow-memory: restore main model ${hit.main.provider}/${hit.main.model} for a session left on the delegate model (${where}, #171)`)
+      return true
+    } catch { return false }
+  }
+  healDelegateOnCreated = (agent) => { healStuckDelegate(sessionIdOfAgent(agent as never), agent, 'agent created') }
   /** 由上面的 session/event 监听调用：整理轮结束或新步骤开始即清批次标记并还原。 */
   const noteEffortEvent = (session: { id?: string; header?: SessionHeaderLike }, event: { type?: string; data?: unknown }): void => {
     if (pendingEffort.size === 0 && ordinaryBatch.size === 0 && delegateRestore.size === 0 && turnClaims.size === 0) return
@@ -2427,8 +2610,12 @@ async function applyInner(ctx: Context, config: unknown): Promise<void> {
       const canSelect = typeof agent.model?.select === 'function' && typeof agent.model?.current === 'function'
       if (!memory) {
         ordinaryBatch.add(sid)
-        // 普通消息被领取：立刻还原路由与档位（发生在随后的 model.current() 之前）
-        if (canSelect) finishDelegateRoute(sid)
+        // 普通消息被领取：立刻还原路由与档位（发生在随后的 model.current() 之前）；
+        // 配对已丢（#171：0.44 遗留 / 热重载）的会话按日志自愈，同样赶在本步快照之前
+        if (canSelect) {
+          finishDelegateRoute(sid)
+          healStuckDelegate(sid, agent, 'next ordinary message')
+        }
         finishEffort(sid)
         return
       }
