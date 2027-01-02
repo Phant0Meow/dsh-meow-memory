@@ -1,5 +1,6 @@
 {
   "meta": {
-    "title": "Meow memory"
+    "title": "Meow memory",
+    "description": "SQLite-backed layered memory that preserves project knowledge, auto-injects memories, provides retrieval tools, reflects and consolidates automatically, and keeps cache utilization high."
   }
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布
+
+### 变更：locale 元数据补 `meta.description`（中 / 英）
+
+- `locale/zh.json` 与 `locale/en.json` 的 `meta` 新增 `description`：中文「SQLite分层记忆库保存项目知识、自动注入记忆、检索工具、自动反思整理、高缓存利用率。」，英文同义。v0.46.0 只设了 `meta.title`，简介一直回落到 `package.json` 那句很长的英文。
+- 用途：宿主插件管理器与开放插件市场（dshopen.org）的索引构建都从包内 locale 读 `meta.title` / `meta.description`。市场卡片当前的标题「Meow 跨会话记忆」和简介来自索引仓库 `polang233/dsh-plugin-index` 的 `data/sources.json`（人工文案，优先级高于包内 locale），要换成作者自己的文案需另行向该仓库提交「更新与复核」申请；这一条是让包内先带上作者定的文案。
+- `meta.title` 不动（仍是「猫猫记忆」/ Meow memory）：它是插件管理器里的显示名，与设置页标签页口径一致，不带宣传语。
+- 只改两个 JSON 文件，不涉及构建产物与行为。
+
 ## v0.47.0 (2027-01-02)
 
 ### 变更：设置页思考档位的「剥离」改名为「供应商默认思考档位」
