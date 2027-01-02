@@ -76,10 +76,13 @@ function readMarker(ws: string): TrustMarker | undefined {
   }
 }
 
-/** 原子写（tmp+rename，与 backupMemoryDb 同款）：注册表是安全边界，写坏不如不写。 */
+/** 原子写（tmp+rename，与 backupMemoryDb 同款）：注册表是安全边界，写坏不如不写。
+ *  写前重建注册表目录：目录在运行期被外部搬走/删掉时（gate 仍指着旧路径），
+ *  用户重新点菜单「信任此工作区的记忆库」必须能自愈，而不是一直写失败。 */
 function writeMarker(ws: string, marker: TrustMarker): void {
   const target = markerPath(ws)
   const tmp = `${target}.tmp`
+  mkdirSync(markersDir as string, { recursive: true })
   writeFileSync(tmp, JSON.stringify(marker, null, 1), 'utf8')
   renameSync(tmp, target)
 }

@@ -13,7 +13,7 @@
  *
  * 运行：node tests/trust.mjs（npm test 已串入；跑前先 npm run build）
  */
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -130,6 +130,20 @@ try {
   const wsCmd = join(home4, 'ws-cmd')
   check('信任幂等：重复登记仍 true 且已信任', m.trustWorkspace(wsCmd, 'meow-trust') === true &&
     m.trustWorkspace(wsCmd, 'meow-trust') === true && m.isTrustedWorkspace(wsCmd) === true)
+
+  // ── 7. 注册表目录运行期被整目录搬走/删掉：重新点信任应能自愈 ───────────────
+  // 2027-01-02 真机踩坑：~/.dsh-meow 在 DSH 运行期间被外部搬走，运行中的 gate
+  // 仍指着旧路径，marker 写不进去 → 菜单「信任」一直报失败。设计承诺「目录被删 =
+  // 回到未信任，重新点菜单可恢复」必须真的能恢复（writeMarker 写前重建目录）。
+  const home5 = freshHome()
+  m.enableWorkspaceTrust(home5)
+  const wsHeal = join(home5, 'ws-heal')
+  check('自愈前置：首次信任成功', m.trustWorkspace(wsHeal, 'meow-trust') === true && m.isTrustedWorkspace(wsHeal) === true)
+  rmSync(join(home5, 'trusted-workspaces'), { recursive: true, force: true })
+  check('注册表目录被删 → 回到未信任', m.isUntrustedMemoryWorkspace(wsHeal) === true)
+  check('重新信任：写前重建目录并成功', m.trustWorkspace(wsHeal, 'meow-trust') === true && m.isTrustedWorkspace(wsHeal) === true)
+  check('重建后的注册表目录存在且落了新 marker', existsSync(join(home5, 'trusted-workspaces')) === true &&
+    readdirSync(join(home5, 'trusted-workspaces')).some((f) => f.endsWith('.json')))
 
   m.disableWorkspaceTrust()
   console.log(failed === 0 ? `\ntrust: ${passed} passed` : `\ntrust: ${passed} passed, ${failed} FAILED`)
