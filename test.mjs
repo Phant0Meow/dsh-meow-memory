@@ -7,7 +7,26 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, utimesSync, renameSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import {
+
+// ── 信任门测试隔离（#64）─────────────────────────────────────────────────────
+// apply() 会启用工作区信任门并在 activeHomeDir 写注册表；applyInner 无 homeDir 配置
+// 时 switchHomeDir 的回落链读 MEOW_MEMORY_HOME / DSH_HOME——全部指向临时目录，测试
+// 绝不触真实 ~/.dsh-meow（历史教训：首次接入时 apply 用例把 seed 标记写进了真实
+// 全局目录）。memory_home 的两块用例自行管理 env 并断言「env 缺席时回落平台默认」，
+// 进出那些块时由块内暂存/恢复（见各块注释）。
+// 必须先设 env、再加载插件模块：home-dir.ts 在模块求值时就把 active 定为
+// fallbackHomeDir()（读 MEOW_MEMORY_HOME）。静态 import 会被提升到 env 赋值之前，
+// active 先锁成真实 ~/.dsh-meow，apply 里 switchHomeDir 之前的设置注册日志
+//（settings-register-error.log）就会漏写进真实全局目录（2027-01-02 实测）。
+const savedTestEnvHome = process.env.MEOW_MEMORY_HOME
+const savedTestDshHome = process.env.DSH_HOME
+const meowTestHome = mkdtempSync(join(tmpdir(), 'meow-test-home-'))
+process.env.MEOW_MEMORY_HOME = meowTestHome
+process.env.DSH_HOME = join(meowTestHome, 'dsh-home')
+mkdirSync(process.env.DSH_HOME, { recursive: true })
+
+// 动态 import：env 已设好才求值插件模块（test.mjs 是 ESM，顶层 await 可用）。
+const {
   apply,
   fillTemplate,
   getMemoryGuide,
@@ -96,20 +115,7 @@ import {
   disableWorkspaceTrust,
   enableWorkspaceTrust,
   trustWorkspace,
-} from './lib/index.js'
-
-// ── 信任门测试隔离（#64）─────────────────────────────────────────────────────
-// apply() 会启用工作区信任门并在 activeHomeDir 写注册表；applyInner 无 homeDir 配置
-// 时 switchHomeDir 的回落链读 MEOW_MEMORY_HOME / DSH_HOME——全部指向临时目录，测试
-// 绝不触真实 ~/.dsh-meow（历史教训：首次接入时 apply 用例把 seed 标记写进了真实
-// 全局目录）。memory_home 的两块用例自行管理 env 并断言「env 缺席时回落平台默认」，
-// 进出那些块时由块内暂存/恢复（见各块注释）。
-const savedTestEnvHome = process.env.MEOW_MEMORY_HOME
-const savedTestDshHome = process.env.DSH_HOME
-const meowTestHome = mkdtempSync(join(tmpdir(), 'meow-test-home-'))
-process.env.MEOW_MEMORY_HOME = meowTestHome
-process.env.DSH_HOME = join(meowTestHome, 'dsh-home')
-mkdirSync(process.env.DSH_HOME, { recursive: true })
+} = await import('./lib/index.js')
 
 // test.mjs 的既有用例都在临时工作区上直接建库（不经 getDb 的创建登记），信任门一开
 // 全被拦。信任门自身的行为由 tests/trust.mjs 专测；这里每次 apply 后即关掉，
@@ -2384,7 +2390,7 @@ check('prompt loader: dream-atomic carries parallel-call note', resolveSlotText(
 
 // promptLang（v0.19.0）：进程级语言状态；v0.20.0 起 BM25 分词语言无关（类别路由）；
 // en 语言包（PR #6）：en 模式产出后追加英语归一化（停用词+Porter），分词主干仍语言无关
-import { tokenize, stemEn, search } from './lib/index.js'
+const { tokenize, stemEn, search } = await import('./lib/index.js')
 const withLang = (lang, fn) => { setPromptLang(lang); try { return fn() } finally { setPromptLang('zh') } }
 const toks = (lang, text) => withLang(lang, () => JSON.stringify(tokenize(text)))
 check('prompt loader: tokenize language-independent (cjk bigram under en too)', (() => {

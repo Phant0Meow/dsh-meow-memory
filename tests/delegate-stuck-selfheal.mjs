@@ -14,13 +14,18 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { closeAllDbs, sendMemoryTurn } from '../lib/index.js'
-import { makeHost } from './sim-host.mjs'
 
+// 必须先设环境变量、再加载插件模块：home-dir.ts 在模块求值时就把 active 定为
+// fallbackHomeDir()（读 MEOW_MEMORY_HOME）。静态 import 会被提升到 env 赋值之前，
+// active 锁成真实 ~/.dsh-meow；随后 apply 里的 switchHomeDir（回落链读 env = 空的
+// 临时目录）会把真实全局目录整体 rename 进这里，末尾 rmSync(home) 连带删掉。
 const home = mkdtempSync(join(tmpdir(), 'meow-delegate-selfheal-'))
 process.env.MEOW_MEMORY_HOME = home
 process.env.DSH_HOME = join(home, 'dsh-home')
 process.env.DSH_PROFILE_DIR = join(home, 'profile')
+
+const { closeAllDbs, sendMemoryTurn } = await import('../lib/index.js')
+const { makeHost } = await import('./sim-host.mjs')
 
 let failures = 0
 let total = 0
